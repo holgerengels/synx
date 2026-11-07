@@ -188,72 +188,84 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async _login() {
-        console.log(`[WebUntis] Authenticating user '${this.user}' at ${this.url}...`);
-        const jar = new CookieJar();
-        const client = wrapper(axios.create({ jar, timeout: 10000 }));
-
-        client.interceptors.request.use(req => {
-            console.log(`[WebUntis HTTP Request] ${req.method?.toUpperCase()} ${req.url}`);
-            return req;
-        });
-
-        client.interceptors.response.use(
-            res => res,
-            err => {
-                const method = (err.config?.method || 'UNKNOWN').toUpperCase();
-                const url = err.config?.url || 'UNKNOWN_URL';
-                const status = err.response?.status;
-                const statusText = err.response?.statusText || '';
-                console.error(`[WebUntis HTTP Error] ${method} ${url} -> HTTP ${status || 'ERR'} ${statusText} (${err.message})`);
-                if (err.response?.data) {
-                    const dataPreview = typeof err.response.data === 'object'
-                        ? JSON.stringify(err.response.data)
-                        : String(err.response.data).substring(0, 500);
-                    console.error(`[WebUntis HTTP Error Body] ${dataPreview}`);
-                }
-                return Promise.reject(err);
-            }
-        );
-
-        let token = '';
-        if (this.secret) {
-            const totp = new otpauth.TOTP({
-                issuer: 'WebUntis',
-                label: this.user,
-                algorithm: 'SHA1',
-                digits: 6,
-                period: 30,
-                secret: this.secret
-            });
-            token = totp.generate();
+        if (this._loginPromise) {
+            return this._loginPromise;
         }
 
-        // WebUntis requires initial GET for JSESSIONID before POSTing spring security check.
-        // The school parameter must be present on this initial request to bind the session.
-        const initUrl = this.school
-            ? `${this.url}index.do?school=${encodeURIComponent(this.school)}`
-            : `${this.url}index.do`;
-        console.log(`[WebUntis] Initial session request: GET ${initUrl}`);
-        await client.get(initUrl, { validateStatus: false });
+        this._loginPromise = (async () => {
+            try {
+                console.log(`[WebUntis] Authenticating user '${this.user}' at ${this.url}...`);
+                const jar = new CookieJar();
+                const client = wrapper(axios.create({ jar, timeout: 10000 }));
 
-        const params = new URLSearchParams();
-        if (this.school) params.append('school', this.school);
-        params.append('j_username', this.user);
-        params.append('j_password', this.password);
-        if (token) params.append('token', token);
+                client.interceptors.request.use(req => {
+                    console.log(`[WebUntis HTTP Request] ${req.method?.toUpperCase()} ${req.url}`);
+                    return req;
+                });
 
-        const loginUrl = this.url + this.loginPath;
-        console.log(`[WebUntis] Security check request: POST ${loginUrl}`);
-        const loginRes = await client.post(loginUrl, params, {
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            maxRedirects: 0,
-            validateStatus: false
-        });
-        console.log(`[WebUntis] Login completed with status ${loginRes.status}`);
+                client.interceptors.response.use(
+                    res => res,
+                    err => {
+                        const method = (err.config?.method || 'UNKNOWN').toUpperCase();
+                        const url = err.config?.url || 'UNKNOWN_URL';
+                        const status = err.response?.status;
+                        const statusText = err.response?.statusText || '';
+                        console.error(`[WebUntis HTTP Error] ${method} ${url} -> HTTP ${status || 'ERR'} ${statusText} (${err.message})`);
+                        if (err.response?.data) {
+                            const dataPreview = typeof err.response.data === 'object'
+                                ? JSON.stringify(err.response.data)
+                                : String(err.response.data).substring(0, 500);
+                            console.error(`[WebUntis HTTP Error Body] ${dataPreview}`);
+                        }
+                        return Promise.reject(err);
+                    }
+                );
 
-        // Keep the authenticated client for potential updates
-        this.authClient = client;
-        return client;
+                let token = '';
+                if (this.secret) {
+                    const totp = new otpauth.TOTP({
+                        issuer: 'WebUntis',
+                        label: this.user,
+                        algorithm: 'SHA1',
+                        digits: 6,
+                        period: 30,
+                        secret: this.secret
+                    });
+                    token = totp.generate();
+                }
+
+                // WebUntis requires initial GET for JSESSIONID before POSTing spring security check.
+                // The school parameter must be present on this initial request to bind the session.
+                const initUrl = this.school
+                    ? `${this.url}index.do?school=${encodeURIComponent(this.school)}`
+                    : `${this.url}index.do`;
+                console.log(`[WebUntis] Initial session request: GET ${initUrl}`);
+                await client.get(initUrl, { validateStatus: false });
+
+                const params = new URLSearchParams();
+                if (this.school) params.append('school', this.school);
+                params.append('j_username', this.user);
+                params.append('j_password', this.password);
+                if (token) params.append('token', token);
+
+                const loginUrl = this.url + this.loginPath;
+                console.log(`[WebUntis] Security check request: POST ${loginUrl}`);
+                const loginRes = await client.post(loginUrl, params, {
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    maxRedirects: 0,
+                    validateStatus: false
+                });
+                console.log(`[WebUntis] Login completed with status ${loginRes.status}`);
+
+                // Keep the authenticated client for potential updates
+                this.authClient = client;
+                return client;
+            } finally {
+                this._loginPromise = null;
+            }
+        })();
+
+        return this._loginPromise;
     }
 
     /**
@@ -627,14 +639,14 @@ class WebUntisDomain extends ManagableDomain {
         const guardians = [];
 
         for (let i = 1; i < lines.length; i++) {
-            const line = lines[i].trim();
-            if (!line) continue;
+            const line = lines[i].replace(/\r$/, '');
+            if (!line.trim()) continue;
             const cols = parseCsvLine(line);
-            if (cols.length >= 14) {
+            if (cols.length >= 7) {
                 const id = cols[0]; // Guardian ID
                 const lastName = cols[1];
                 const firstName = cols[2];
-                const email = cols[6] ? cols[6].toLowerCase() : '';
+                const email = cols[6] ? cols[6].trim().toLowerCase() : '';
                 const studentAccount = cols[15];
                 const studentFirstName = cols[12];
                 const studentLastName = cols[11];
@@ -688,7 +700,7 @@ class WebUntisDomain extends ManagableDomain {
             for (const acc of studentAccounts) {
                 const intId = this.internalIds[acc];
                 if (intId) {
-                    studentInternalIds.push(intId);
+                    studentInternalIds.push(String(intId));
                     console.log(`[WebUntis Guardian]   ${acc} → internalId ${intId}`);
                 } else {
                     console.warn(`[WebUntis Sync] Warning: Student account ${acc} has no internalId mapped in WebUntis. Skipping attachment. Available keys containing '${acc.substring(0, 8)}': ${Object.keys(this.internalIds).filter(k => k.includes(acc.substring(0, 8))).join(', ') || 'NONE'}`);
@@ -700,45 +712,58 @@ class WebUntisDomain extends ManagableDomain {
                 throw new Error(`Keine WebUntis-Schüler-ID für [${studentAccounts.join(', ')}] gefunden. Erziehungsberechtigter kann nicht verknüpft werden.`);
             }
 
-            // Fetch CSRF token
-            console.log(`[WebUntis Guardian] Fetching CSRF form: GET ${guardianUrl}`);
-            const indexRes = await client.get(guardianUrl, { validateStatus: false });
+            const selId = guardian.id || '-1';
+            const formGetUrl = `${guardianUrl}?selId=${encodeURIComponent(selId)}`;
+            console.log(`[WebUntis Guardian] Fetching form: GET ${formGetUrl}`);
+            const indexRes = await client.get(formGetUrl, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                validateStatus: false
+            });
             const htmlStr = typeof indexRes.data === 'string' ? indexRes.data : JSON.stringify(indexRes.data);
 
-            let csrfMatch = htmlStr.match(/"csrfToken"\s*:\s*"([^"]+)"/) || htmlStr.match(/csrfToken":"([^"]+)"/);
-            let csrfToken = csrfMatch ? csrfMatch[1] : '';
+            const formFields = collectFormFields(htmlStr);
+            const byName = Object.fromEntries(formFields);
+
+            let csrfToken = byName._csrf || '';
+            if (!csrfToken) {
+                const csrfMatch = htmlStr.match(/"csrfToken"\s*:\s*"([^"]+)"/) || htmlStr.match(/csrfToken":"([^"]+)"/);
+                if (csrfMatch) csrfToken = csrfMatch[1];
+            }
             if (!csrfToken) {
                 const fallbackCsrf = htmlStr.match(/<input[^>]+type="hidden"[^>]+name="_csrf"[^>]+value="([^"]+)"/i);
                 if (fallbackCsrf) csrfToken = fallbackCsrf[1];
             }
 
+            const existingStudentIds = extractGuardianStudentIds(htmlStr);
+            const mergedStudentIds = [...new Set([...existingStudentIds.map(String), ...studentInternalIds.map(String)])];
+
             const payload = new URLSearchParams();
             payload.append('change', 'change');
-            payload.append('id', guardian.id || '-1');
-            payload.append('lastUpdate', '0');
-            payload.append('degree', '');
-            payload.append('lastName', guardian.lastName || '');
-            payload.append('firstName', guardian.firstName || '');
-            payload.append('shortName', '');
-            payload.append('grade', '');
-            payload.append('postgrade', '');
-            payload.append('externKey', '');
-            payload.append('nationalId', '');
-            payload.append('email', guardian.email || '');
-            payload.append('phone', '');
-            payload.append('mobile', '');
-            payload.append('street', '');
-            payload.append('postalCode', '');
-            payload.append('city', '');
-            payload.append('userName', '');
+            payload.append('id', String(selId));
+            payload.append('lastUpdate', byName.lastUpdate ?? '0');
+            payload.append('degree', byName.degree ?? '');
+            payload.append('lastName', guardian.lastName || byName.lastName || '');
+            payload.append('firstName', guardian.firstName || byName.firstName || '');
+            payload.append('shortName', byName.shortName ?? '');
+            payload.append('grade', byName.grade ?? '');
+            payload.append('postgrade', byName.postgrade ?? '');
+            payload.append('externKey', byName.externKey ?? '');
+            payload.append('nationalId', byName.nationalId ?? '');
+            payload.append('email', guardian.email || byName.email || '');
+            payload.append('phone', byName.phone ?? '');
+            payload.append('mobile', byName.mobile ?? '');
+            payload.append('street', byName.street ?? '');
+            payload.append('postalCode', byName.postalCode ?? '');
+            payload.append('city', byName.city ?? '');
+            payload.append('userName', byName.userName ?? '');
 
-            for (const stId of studentInternalIds) {
+            for (const stId of mergedStudentIds) {
                 payload.append('relatedStudentIds', stId);
             }
 
             if (csrfToken) payload.append('_csrf', csrfToken);
 
-            console.log(`[WebUntis Guardian] Saving guardian ${guardian.email}: POST ${guardianUrl}`);
+            console.log(`[WebUntis Guardian] Saving guardian ${guardian.email} (id=${selId}, lastUpdate=${byName.lastUpdate ?? '0'}, userName=${byName.userName ?? ''}, students=[${mergedStudentIds.join(', ')}]): POST ${guardianUrl}`);
             const saveRes = await client.post(guardianUrl, payload.toString(), {
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
@@ -748,6 +773,19 @@ class WebUntisDomain extends ManagableDomain {
                 validateStatus: false,
                 maxRedirects: 0
             });
+
+            let jsonResp = typeof saveRes.data === 'object' && saveRes.data !== null ? saveRes.data : null;
+            if (!jsonResp && typeof saveRes.data === 'string' && saveRes.data.trim().startsWith('{')) {
+                try { jsonResp = JSON.parse(saveRes.data.trim()); } catch (_) {}
+            }
+
+            if (jsonResp) {
+                if (jsonResp.success === false) {
+                    const detail = (jsonResp.errors || []).map(e => e.message || e.id || String(e)).join('; ');
+                    throw new Error(`WebUntis Validierungsfehler für ${guardian.email}: ${detail || JSON.stringify(jsonResp)}`);
+                }
+                return { success: jsonResp.success === true, status: saveRes.status };
+            }
 
             if (saveRes.status === 200 && typeof saveRes.data === 'string') {
                 let errorMsg = '';
@@ -1056,6 +1094,19 @@ function collectFormFields(html) {
     }
 
     return fields;
+}
+
+function extractGuardianStudentIds(html) {
+    const start = html.indexOf('grupet/widget/SimpleStudentMultiSelect');
+    if (start === -1) return [];
+
+    const selectedMatch = /(?:&#034;|"|&quot;)selectedStudentIds(?:&#034;|"|&quot;)\s*:\s*\[([^\]]*)\]/.exec(html.slice(start));
+    if (!selectedMatch) return [];
+
+    return selectedMatch[1]
+        .split(',')
+        .map((x) => x.replace(/(?:&#034;|"|&quot;|\s)/g, ''))
+        .filter(Boolean);
 }
 
 function extractWidgetProps(html) {
