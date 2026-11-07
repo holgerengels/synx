@@ -2,6 +2,12 @@ const WebUntisGuardianSyncTask = require('../../src/students/tasks/WebUntisGuard
 const devModeUtils = require('../../src/utils/devMode');
 const { getDomain } = require('../../src/domains/registry');
 
+jest.mock('axios-cookiejar-support', () => ({ wrapper: x => x }), { virtual: true });
+jest.mock('tough-cookie', () => ({ CookieJar: jest.fn() }), { virtual: true });
+jest.mock('otpauth', () => ({ TOTP: jest.fn() }), { virtual: true });
+
+const webuntisDomain = require('../../src/students/domains/WebUntis');
+
 jest.mock('../../src/domains/registry', () => ({
     getDomain: jest.fn()
 }));
@@ -90,6 +96,45 @@ describe('WebUntisGuardianSyncTask', () => {
         expect(mockUntis.changeGuardian).toHaveBeenCalledWith(
             expect.objectContaining({ id: '2611', firstName: 'Sarah', lastName: 'Lock' }),
             ['lock.joh']
+        );
+    });
+
+    it('updates existing guardian without students instead of adding as new', async () => {
+        mockAsv.readGuardians.mockResolvedValue([
+            {
+                id: null,
+                email: 'wg-jule@guterhirte-ulm.de',
+                firstName: 'S.',
+                lastName: 'Hangarter',
+                students: [{ account: 'student.one' }]
+            }
+        ]);
+
+        const csv = [
+            'id\tlastName\tfirstName\tcol3\tcol4\tcol5\temail',
+            '4711\tHangarter\tS.\t\t\t\twg-jule@guterhirte-ulm.de'
+        ].join('\n');
+        const parsedUntisGuardians = webuntisDomain._parseGuardiansCsv(csv);
+        expect(parsedUntisGuardians).toEqual([
+            {
+                id: '4711',
+                email: 'wg-jule@guterhirte-ulm.de',
+                firstName: 'S.',
+                lastName: 'Hangarter',
+                students: []
+            }
+        ]);
+
+        mockUntis.readGuardians.mockResolvedValue(parsedUntisGuardians);
+
+        const result = await task.execute();
+
+        expect(result.success).toBe(true);
+        expect(result.details.totalAdditionsDiscovered).toBe(0);
+        expect(result.details.totalUpdatesDiscovered).toBe(1);
+        expect(mockUntis.changeGuardian).toHaveBeenCalledWith(
+            expect.objectContaining({ id: '4711', email: 'wg-jule@guterhirte-ulm.de' }),
+            ['student.one']
         );
     });
 
