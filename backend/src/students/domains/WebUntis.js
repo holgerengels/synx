@@ -712,6 +712,12 @@ class WebUntisDomain extends ManagableDomain {
                     );
                 }
 
+                const jsonResp = parseJsonSafe(saveRes.data);
+                if (jsonResp && jsonResp.success === false) {
+                    const detail = (jsonResp.errors || []).map(e => e.message || e.id || String(e)).join('; ');
+                    throw new Error(`WebUntis validation error during save: ${detail || JSON.stringify(jsonResp)}`);
+                }
+
                 if (saveRes.status === 200 && typeof saveRes.data === 'string') {
                     if (saveRes.data.includes('this.setError(')) {
                         // Extract the error message for logging
@@ -723,8 +729,11 @@ class WebUntisDomain extends ManagableDomain {
                     }
                 }
 
-                if (saveRes.status >= 400 && saveRes.status !== 302) {
-                    console.error(`WebUntis mutation failed. Status: ${saveRes.status}`);
+                if (saveRes.status >= 400) {
+                    const err = new Error(`WebUntis mutation failed with HTTP ${saveRes.status}`);
+                    err.response = saveRes;
+                    if (saveRes.config) err.config = saveRes.config;
+                    throw err;
                 }
 
                 this.invalidate();
