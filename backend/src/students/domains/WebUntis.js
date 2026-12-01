@@ -86,6 +86,156 @@ class WebUntisDomain extends ManagableDomain {
         if (!this.user || !this.password) {
             throw new Error('WebUntis configuration incomplete. Missing user or password.');
         }
+
+        // Session lifecycle state
+        this.authClient = null;
+        this._sessionLastUsedAt = 0;
+        this._loginPromise = null;
+        this._lastTotpStep = null;
+        this._bearerToken = null;
+        this._bearerTokenAt = 0;
+        // Proactively renew idle sessions before WebUntis's server-side timeout (~30 min)
+        this.sessionTTL = c.sessionTTL || 15 * 60 * 1000;
+    }
+
+    _sleep(ms) {
+        return new Promise(r => setTimeout(r, ms));
+    }
+
+    _isSessionExpired() {
+        return !this.authClient || !this._sessionLastUsedAt || (Date.now() - this._sessionLastUsedAt) >= this.sessionTTL;
+    }
+
+    _touchSession() {
+        this._sessionLastUsedAt = Date.now();
+    }
+
+    _clearSession() {
+        this.authClient = null;
+        this._sessionLastUsedAt = 0;
+        this._bearerToken = null;
+        this._bearerTokenAt = 0;
+    }
+
+    _createAuthError(message, status = 401, response = null) {
+        const err = new Error(message);
+        err.status = status;
+        err.isWebUntisAuthError = true;
+        if (response) err.response = response;
+        return err;
+    }
+
+    _isAuthError(err) {
+        if (!err) return false;
+        if (err.isWebUntisAuthError) return true;
+        const status = err.response?.status ?? err.status;
+        return status === 401 || status === 403;
+    }
+
+    _isUnauthenticatedResponse(res) {
+        if (!res) return false;
+        if (res.status === 401 || res.status === 403) return true;
+        const location = String(res.headers?.location || '').toLowerCase();
+        if (res.status >= 300 && res.status < 400 && (location.includes('login') || location.includes('school_not_found'))) {
+            return true;
+        }
+        if (typeof res.data === 'string' && (res.data.includes('j_spring_security_check') || res.data.includes('name="j_username"'))) {
+            return true;
+        }
+        return !!(res.data && typeof res.data === 'object' && res.data.state === 'NO_MANDANT');
+    }
+
+    _assertAuthenticated(res, context) {
+        if (this._isUnauthenticatedResponse(res)) {
+            throw this._createAuthError(`WebUntis session expired (${context})`, res?.status || 401, res);
+        }
+    }
+
+    _validateLoginResponse(loginRes) {
+        const status = loginRes.status;
+        const location = String(loginRes.headers?.location || '');
+        const locLower = location.toLowerCase();
+
+        if (status >= 400) {
+            return { ok: false, reason: `HTTP ${status}` };
+        }
+
+        if (status >= 300 && status < 400) {
+            if (locLower.includes('loginerror') || locLower.includes('school_not_found') || locLower.includes('error=')) {
+                return { ok: false, reason: `Redirected to error (${location})` };
+            }
+            return { ok: true };
+        }
+
+        const json = parseJsonSafe(loginRes.data);
+        if (json) {
+            if (json.loginError) {
+                return { ok: false, reason: `loginError: ${json.loginError}` };
+            }
+            if (json.state && !['SUCCESS', 'OK'].includes(String(json.state).toUpperCase())) {
+                return { ok: false, reason: `state: ${json.state}` };
+            }
+            return { ok: true };
+        }
+
+        if (typeof loginRes.data === 'string' && (loginRes.data.includes('j_spring_security_check') || loginRes.data.includes('name="j_username"'))) {
+            return { ok: false, reason: 'Returned login form instead of authenticated session' };
+        }
+
+        return { ok: true };
+    }
+
+    async _ensureSession({ forceRefresh = false, failedClient = null } = {}) {
+        if (!forceRefresh && !this._isSessionExpired()) {
+            return { client: this.authClient, fresh: false };
+        }
+
+        // If another concurrent caller already established a newer session, reuse it
+        if (forceRefresh && failedClient && this.authClient !== failedClient && !this._isSessionExpired()) {
+            return { client: this.authClient, fresh: false };
+        }
+
+        const client = await this._login();
+        return { client, fresh: true };
+    }
+
+    /**
+     * Execute an operation with an active WebUntis session.
+     * - Proactively renews sessions idle longer than sessionTTL.
+     * - On 401/403 or login-page responses against a reused session, re-authenticates once and retries.
+     * - Never immediately re-triggers login when the session was just freshly created for this call.
+     */
+    async _withAuth(operation, label = 'operation') {
+        const { client, fresh } = await this._ensureSession();
+        try {
+            const result = await operation(client, { isRetry: false });
+            this._touchSession();
+            return result;
+        } catch (err) {
+            if (!this._isAuthError(err)) {
+                throw err;
+            }
+
+            if (fresh) {
+                console.error(`[WebUntis] ${label} failed with auth error right after fresh login — clearing session without immediate retry.`);
+                this._clearSession();
+                throw err;
+            }
+
+            console.warn(`[WebUntis] ${label} encountered HTTP ${err.response?.status || err.status || 'auth failure'} on existing session. Re-authenticating and retrying...`);
+            const { client: freshClient } = await this._ensureSession({ forceRefresh: true, failedClient: client });
+            try {
+                const result = await operation(freshClient, { isRetry: true });
+                this._touchSession();
+                return result;
+            } catch (retryErr) {
+                retryErr._afterReAuth = true;
+                if (this._isAuthError(retryErr)) {
+                    this._clearSession();
+                }
+                throw retryErr;
+            }
+        }
     }
 
     /**
@@ -105,6 +255,7 @@ class WebUntisDomain extends ManagableDomain {
             const fetchUrl = this.url + this.reportPath + `?msgId=${messageId}&${reportParams}`;
             console.log(`[WebUntis] ${label} ready immediately. Fetching content: GET ${fetchUrl}`);
             const fetchRes = await client.get(fetchUrl);
+            this._assertAuthenticated(fetchRes, `downloading ${label}`);
             if (typeof fetchRes.data === 'string' && fetchRes.data.trim().length > 0) {
                 return fetchRes.data;
             }
@@ -112,16 +263,17 @@ class WebUntisDomain extends ManagableDomain {
 
         // 2. Otherwise poll WebUntis polling API: /api/polling/REPORT
         const maxAttempts = 15;
-        const delays = [2000, 3000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000];
+        const delays = [2000, 3000, 4000];
         const pollingUrl = this.url + 'api/polling/REPORT';
 
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             const delay = delays[attempt - 1] || 5000;
-            await new Promise(r => setTimeout(r, delay));
+            await this._sleep(delay);
 
             console.log(`[WebUntis] Polling ${label} via ${pollingUrl} (attempt ${attempt}/${maxAttempts})...`);
             try {
                 const pollRes = await client.get(pollingUrl);
+                this._assertAuthenticated(pollRes, `polling ${label}`);
                 const pollingData = pollRes.data?.data;
                 const jobs = pollingData?.pollingJobs || [];
 
@@ -141,6 +293,7 @@ class WebUntisDomain extends ManagableDomain {
                         const fetchUrl = this.url + this.reportPath + `?msgId=${downloadMsgId}&${job.data.reportParams}`;
                         console.log(`[WebUntis] ${label} finished on server! Fetching content: GET ${fetchUrl}`);
                         const fetchRes = await client.get(fetchUrl);
+                        this._assertAuthenticated(fetchRes, `downloading ${label}`);
                         if (typeof fetchRes.data === 'string' && fetchRes.data.trim().length > 0) {
                             return fetchRes.data;
                         }
@@ -156,7 +309,11 @@ class WebUntisDomain extends ManagableDomain {
                 if (err.response?.data) {
                     console.error('[WebUntis] Poll error response data:', err.response.data);
                 }
-                throw new Error(pollErr);
+                const wrapped = new Error(pollErr);
+                if (err.response) wrapped.response = err.response;
+                if (err.status) wrapped.status = err.status;
+                if (this._isAuthError(err)) wrapped.isWebUntisAuthError = true;
+                throw wrapped;
             }
         }
 
@@ -164,24 +321,16 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async readIdentities() {
-        let client = this.authClient;
-
-        // Reuse existing session if available, otherwise create a new one
-        if (!client) {
-            client = await this._login();
-        }
-
         try {
-            return await this._fetchStudentReport(client);
+            return await this._withAuth(
+                (client) => this._fetchStudentReport(client),
+                'readIdentities'
+            );
         } catch (e) {
-            // If the existing session is stale, retry with a fresh login (only on 401/403)
-            const isAuthErr = e.response?.status === 401 || e.response?.status === 403 || e.message?.includes('401') || e.message?.includes('403');
-            if (this.authClient && isAuthErr) {
-                console.log('[WebUntis] Session expired (got 401/403). Re-authenticating...');
-                client = await this._login();
-                return await this._fetchStudentReport(client);
-            }
-            const formatted = formatAxiosError(e, 'WebUntis readIdentities error');
+            const context = e._afterReAuth
+                ? 'WebUntis readIdentities error (after re-authentication)'
+                : 'WebUntis readIdentities error';
+            const formatted = formatAxiosError(e, context);
             console.error(formatted);
             throw new Error(formatted);
         }
@@ -189,83 +338,110 @@ class WebUntisDomain extends ManagableDomain {
 
     async _login() {
         if (this._loginPromise) {
+            console.log('[WebUntis] Login already in progress — waiting for shared session...');
             return this._loginPromise;
         }
-
-        this._loginPromise = (async () => {
-            try {
-                console.log(`[WebUntis] Authenticating user '${this.user}' at ${this.url}...`);
-                const jar = new CookieJar();
-                const client = wrapper(axios.create({ jar, timeout: 10000 }));
-
-                client.interceptors.request.use(req => {
-                    console.log(`[WebUntis HTTP Request] ${req.method?.toUpperCase()} ${req.url}`);
-                    return req;
-                });
-
-                client.interceptors.response.use(
-                    res => res,
-                    err => {
-                        const method = (err.config?.method || 'UNKNOWN').toUpperCase();
-                        const url = err.config?.url || 'UNKNOWN_URL';
-                        const status = err.response?.status;
-                        const statusText = err.response?.statusText || '';
-                        console.error(`[WebUntis HTTP Error] ${method} ${url} -> HTTP ${status || 'ERR'} ${statusText} (${err.message})`);
-                        if (err.response?.data) {
-                            const dataPreview = typeof err.response.data === 'object'
-                                ? JSON.stringify(err.response.data)
-                                : String(err.response.data).substring(0, 500);
-                            console.error(`[WebUntis HTTP Error Body] ${dataPreview}`);
-                        }
-                        return Promise.reject(err);
-                    }
-                );
-
-                let token = '';
-                if (this.secret) {
-                    const totp = new otpauth.TOTP({
-                        issuer: 'WebUntis',
-                        label: this.user,
-                        algorithm: 'SHA1',
-                        digits: 6,
-                        period: 30,
-                        secret: this.secret
-                    });
-                    token = totp.generate();
-                }
-
-                // WebUntis requires initial GET for JSESSIONID before POSTing spring security check.
-                // The school parameter must be present on this initial request to bind the session.
-                const initUrl = this.school
-                    ? `${this.url}index.do?school=${encodeURIComponent(this.school)}`
-                    : `${this.url}index.do`;
-                console.log(`[WebUntis] Initial session request: GET ${initUrl}`);
-                await client.get(initUrl, { validateStatus: false });
-
-                const params = new URLSearchParams();
-                if (this.school) params.append('school', this.school);
-                params.append('j_username', this.user);
-                params.append('j_password', this.password);
-                if (token) params.append('token', token);
-
-                const loginUrl = this.url + this.loginPath;
-                console.log(`[WebUntis] Security check request: POST ${loginUrl}`);
-                const loginRes = await client.post(loginUrl, params, {
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                    maxRedirects: 0,
-                    validateStatus: false
-                });
-                console.log(`[WebUntis] Login completed with status ${loginRes.status}`);
-
-                // Keep the authenticated client for potential updates
-                this.authClient = client;
-                return client;
-            } finally {
-                this._loginPromise = null;
-            }
-        })();
-
+        this._loginPromise = this._performLogin().finally(() => {
+            this._loginPromise = null;
+        });
         return this._loginPromise;
+    }
+
+    async _performLogin() {
+        console.log(`[WebUntis] Authenticating user '${this.user}' at ${this.url}...`);
+
+        // Avoid TOTP replay rejection: if a TOTP code was already used in the current 30s window,
+        // wait until the next 30s window begins before authenticating again.
+        if (this.secret && this._lastTotpStep !== null) {
+            const currentStep = Math.floor(Date.now() / 30000);
+            if (currentStep <= this._lastTotpStep) {
+                const waitMs = Math.min(Math.max((this._lastTotpStep + 1) * 30000 - Date.now() + 250, 250), 32000);
+                console.log(`[WebUntis] Waiting ${(waitMs / 1000).toFixed(1)}s for next TOTP window to avoid token replay...`);
+                await this._sleep(waitMs);
+            }
+        }
+
+        const jar = new CookieJar();
+        const client = wrapper(axios.create({ jar, timeout: 10000 }));
+
+        client.interceptors.request.use(req => {
+            console.log(`[WebUntis HTTP Request] ${req.method?.toUpperCase()} ${req.url}`);
+            return req;
+        });
+
+        client.interceptors.response.use(
+            res => res,
+            err => {
+                const method = (err.config?.method || 'UNKNOWN').toUpperCase();
+                const url = err.config?.url || 'UNKNOWN_URL';
+                const status = err.response?.status;
+                const statusText = err.response?.statusText || '';
+                console.error(`[WebUntis HTTP Error] ${method} ${url} -> HTTP ${status || 'ERR'} ${statusText} (${err.message})`);
+                if (err.response?.data) {
+                    const dataPreview = typeof err.response.data === 'object'
+                        ? JSON.stringify(err.response.data)
+                        : String(err.response.data).substring(0, 500);
+                    console.error(`[WebUntis HTTP Error Body] ${dataPreview}`);
+                }
+                return Promise.reject(err);
+            }
+        );
+
+        // WebUntis requires initial GET for JSESSIONID before POSTing spring security check.
+        // The school parameter must be present on this initial request to bind the session.
+        const initUrl = this.school
+            ? `${this.url}index.do?school=${encodeURIComponent(this.school)}`
+            : `${this.url}index.do`;
+        console.log(`[WebUntis] Initial session request: GET ${initUrl}`);
+        await client.get(initUrl, { validateStatus: false });
+
+        // Generate TOTP immediately before POST so network latency of GET index.do cannot expire it
+        let token = '';
+        if (this.secret) {
+            const totp = new otpauth.TOTP({
+                issuer: 'WebUntis',
+                label: this.user,
+                algorithm: 'SHA1',
+                digits: 6,
+                period: 30,
+                secret: this.secret
+            });
+            token = totp.generate();
+            this._lastTotpStep = Math.floor(Date.now() / 30000);
+        }
+
+        const params = new URLSearchParams();
+        if (this.school) params.append('school', this.school);
+        params.append('j_username', this.user);
+        params.append('j_password', this.password);
+        if (token) params.append('token', token);
+
+        const loginUrl = this.url + this.loginPath;
+        console.log(`[WebUntis] Security check request: POST ${loginUrl}`);
+        const loginRes = await client.post(loginUrl, params, {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            maxRedirects: 0,
+            validateStatus: false
+        });
+        const location = loginRes.headers?.location || '';
+        console.log(`[WebUntis] Login completed with status ${loginRes.status}${location ? ` (Location: ${location})` : ''}`);
+
+        const validation = this._validateLoginResponse(loginRes);
+        if (!validation.ok) {
+            const bodyPreview = typeof loginRes.data === 'object'
+                ? JSON.stringify(loginRes.data).substring(0, 300)
+                : String(loginRes.data || '').replace(/\s+/g, ' ').trim().substring(0, 300);
+            console.error(`[WebUntis] Login rejected (${validation.reason}). Body preview: ${bodyPreview}`);
+            this._clearSession();
+            throw new Error(`WebUntis login failed (${validation.reason})`);
+        }
+
+        // Keep the authenticated client and reset REST bearer token bound to previous session
+        this.authClient = client;
+        this._sessionLastUsedAt = Date.now();
+        this._bearerToken = null;
+        this._bearerTokenAt = 0;
+        return client;
     }
 
     /**
@@ -280,6 +456,7 @@ class WebUntisDomain extends ManagableDomain {
                     headers: { Accept: 'application/json' }
                 });
                 console.log(`[WebUntis] ${label} response status: ${genRes.status}, data:`, typeof genRes.data === 'object' ? JSON.stringify(genRes.data) : String(genRes.data).substring(0, 500));
+                this._assertAuthenticated(genRes, `${label} request`);
                 if (!genRes.data) {
                     console.error(`[WebUntis] genRes.data is undefined for ${label}!`);
                     throw new Error(`WebUntis did not return valid report data from GET ${url}.`);
@@ -293,7 +470,7 @@ class WebUntisDomain extends ManagableDomain {
                 if (isWaitingForPreviousReport && attempt < maxAttempts) {
                     const waitTime = attempt * 5000; // 5s, 10s, 15s, 20s
                     console.warn(`[WebUntis] ${label} blocked because a previous report is still generating in WebUntis. Waiting ${waitTime / 1000}s before retry (attempt ${attempt}/${maxAttempts})...`);
-                    await new Promise(r => setTimeout(r, waitTime));
+                    await this._sleep(waitTime);
                     continue;
                 }
                 throw err;
@@ -301,15 +478,14 @@ class WebUntisDomain extends ManagableDomain {
         }
     }
 
-    async _fetchStudentReport(client) {
-        const reportUrl = this.url + this.reportPath + '?' + this.fetchStudents;
-        let genRes;
-        try {
-            genRes = await this._requestReport(client, reportUrl, 'Student report');
-        } catch (e) {
-            const formatted = formatAxiosError(e, 'WebUntis student report request failed');
-            console.error(formatted);
-            throw new Error(formatted);
+    async _fetchReportCsv(client, query, label) {
+        const requestUrl = `${this.url}${this.reportPath}?${query}`;
+        const genRes = await this._requestReport(client, requestUrl, `${label} report`);
+
+        // Some reports return CSV directly without async polling
+        if (typeof genRes.data === 'string' && genRes.data.trim().length > 0 && !genRes.data.trim().startsWith('{')) {
+            console.log(`[WebUntis] ${label} report returned CSV directly without polling.`);
+            return genRes.data;
         }
 
         const data = genRes.data?.data;
@@ -321,17 +497,21 @@ class WebUntisDomain extends ManagableDomain {
         };
 
         if (data?.error) {
-            console.error('[WebUntis] Student report returned error:', genRes.data);
-            throw new Error(`WebUntis report error for Student report. Server response: ${JSON.stringify(genRes.data)}`);
+            console.error(`[WebUntis] ${label} report returned error:`, genRes.data);
+            throw new Error(`WebUntis report error for ${label} report. Server response: ${JSON.stringify(genRes.data)}`);
         }
 
         if (messageId === undefined || messageId === null) {
-            console.error('[WebUntis] Student report returned no messageId:', genRes.data);
-            throw new Error(`WebUntis did not return messageId for Student report. Server response: ${JSON.stringify(genRes.data)}`);
+            console.error(`[WebUntis] ${label} report returned no messageId:`, genRes.data);
+            throw new Error(`WebUntis did not return messageId for ${label} report. Server response: ${JSON.stringify(genRes.data)}`);
         }
 
-        console.log(`[WebUntis] Student report triggered (messageId: ${messageId}, finished: ${data?.finished}). Polling...`);
-        const csv = await this._pollReport(client, messageId, reportParams, 'Student CSV', reportMeta);
+        console.log(`[WebUntis] ${label} report triggered (messageId: ${messageId}, finished: ${data?.finished}). Polling...`);
+        return this._pollReport(client, messageId, reportParams, `${label} CSV`, reportMeta);
+    }
+
+    async _fetchStudentReport(client) {
+        const csv = await this._fetchReportCsv(client, this.fetchStudents, 'Student');
 
         const lines = csv.split('\n');
         const identities = [];
@@ -432,110 +612,112 @@ class WebUntisDomain extends ManagableDomain {
         const internalId = this.internalIds[identity.userId];
         if (!internalId) throw new Error(`Cannot change WebUntis identity: No internalId found for account ${identity.userId}`);
 
-        if (!this.authClient) throw new Error(`WebUntis authClient not initialized. Core login failed.`);
-
         try {
-            // Fetch CSRF token via index.do
-            const indexRes = await this.authClient.get(this.url + 'index.do', { validateStatus: false });
-            const htmlStr = typeof indexRes.data === 'string' ? indexRes.data : JSON.stringify(indexRes.data);
-            const csrfMatch = htmlStr.match(/"csrfToken"\s*:\s*"([^"]+)"/) || htmlStr.match(/csrfToken":"([^"]+)"/);
-            const csrfToken = csrfMatch ? csrfMatch[1] : '';
+            await this._withAuth(async (client) => {
+                // Fetch CSRF token via index.do
+                const indexRes = await client.get(this.url + 'index.do', { validateStatus: false });
+                this._assertAuthenticated(indexRes, 'fetching CSRF token');
+                const csrfToken = extractCsrfToken(indexRes.data);
 
-            // Scrape the form to preserve enrollments
-            // Do not GET the studentform.do here. Fetching it via GET populates Spring's 
-            // @SessionAttributes. If we then POST back without the exact `lastUpdate` 
-            // from the internal JSON model, it throws an Optimistic Locking Failure 
-            // ("Gleichzeitiger Benutzerzugriff"). By skipping the GET and POSTing directly, 
-            // Spring binds our payload directly to a freshly fetched entity, preserving 
-            // unsubmitted fields (like entryExitDateRanges) automatically.
+                // Scrape the form to preserve enrollments
+                // Do not GET the studentform.do here. Fetching it via GET populates Spring's 
+                // @SessionAttributes. If we then POST back without the exact `lastUpdate` 
+                // from the internal JSON model, it throws an Optimistic Locking Failure 
+                // ("Gleichzeitiger Benutzerzugriff"). By skipping the GET and POSTing directly, 
+                // Spring binds our payload directly to a freshly fetched entity, preserving 
+                // unsubmitted fields (like entryExitDateRanges) automatically.
 
-            const savePayload = new URLSearchParams();
-            if (csrfToken) savePayload.append('_csrf', csrfToken);
-            savePayload.append('request.preventCache', String(Date.now()));
-            savePayload.append('change', 'change');
-            savePayload.append('selId', internalId);
-            savePayload.append('id', internalId);
+                const savePayload = new URLSearchParams();
+                if (csrfToken) savePayload.append('_csrf', csrfToken);
+                savePayload.append('request.preventCache', String(Date.now()));
+                savePayload.append('change', 'change');
+                savePayload.append('selId', internalId);
+                savePayload.append('id', internalId);
 
-            // Only set fields that are explicitly provided to avoid overwriting with empty values.
-            // Spring preserves unsubmitted fields automatically (see comment above).
-            if (identity.userId) {
-                savePayload.set('name', identity.userId);
-                savePayload.set('externKey', identity.userId);
-            }
-            if (identity.lastName) savePayload.set('longName', identity.lastName);
-            if (identity.firstName) savePayload.set('foreName', identity.firstName);
-
-            // Format YYYY-MM-DD as explicitly required by Dojo for birthDate
-            if (identity.birthday) {
-                savePayload.set('birthDate', identity.birthday); // already in YYYY-MM-DD
-            }
-
-            // Identity uses strictly uppercase M, W, D
-            let webuntisGender = '';
-            if (identity.gender === 'M') webuntisGender = '2';
-            else if (identity.gender === 'W') webuntisGender = '1';
-            else if (identity.gender === 'D') webuntisGender = '3';
-
-            if (webuntisGender) {
-                savePayload.set('genderId', webuntisGender);
-            }
-
-            // Honor majority toggle if passed in
-            if (identity.majority === true) {
-                savePayload.set('majority', 'true');
-                savePayload.set('_majority', 'on');
-            } else if (identity.majority === false) {
-                // To set a checkbox to false in Spring, omit the boolean value but send the hidden _ parameter
-                savePayload.set('_majority', 'on');
-            }
-
-            // Set exit date via entryExitDateRanges if provided (YYYYMMDD as number)
-            if (identity.exitDate) {
-                const exitDateNum = parseInt(identity.exitDate.replace(/-/g, ''), 10);
-                const entryExitDateRanges = JSON.stringify([
-                    { startDate: 0, endDate: exitDateNum },
-                    { startDate: 0, endDate: 0 }
-                ]);
-                savePayload.set('entryExitDateRanges', entryExitDateRanges);
-            }
-
-            savePayload.set('active', 'true');
-            savePayload.set('_active', 'on');
-
-            const payloadString = savePayload.toString();
-            // console.log(`[Domain] Prepared sparse POST payload for student ${internalId}`);
-
-            const saveRes = await this.authClient.post(this.url + `studentform.do`, payloadString, {
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'X-CSRF-TOKEN': csrfToken
-                },
-                validateStatus: false
-            });
-            this.lastSaveStatus = saveRes.status;
-            this.lastSaveHtml = typeof saveRes.data === 'string' ? saveRes.data.substring(0, 1500) : "JSON";
-            // console.log(`[WebUntis] studentform.do save result: HTTP ${saveRes.status} Location: ${saveRes.headers['location']}`);
-            
-            if (saveRes.status === 200 && typeof saveRes.data === 'string') {
-                if (saveRes.data.includes('this.setError(')) {
-                     // Extract the error message for logging
-                     const errorMatch = saveRes.data.match(/this\.setError\([^,]+,\s*'([^']+)'/);
-                     const errorMsg = errorMatch ? errorMatch[1] : 'Unknown Validation Error';
-                     throw new Error(`WebUntis validation error during save: ${errorMsg}`);
-                } else {
-                     console.log("[WebUntis] Body returned instead of redirect, but no explicit error found.");
+                // Only set fields that are explicitly provided to avoid overwriting with empty values.
+                // Spring preserves unsubmitted fields automatically (see comment above).
+                if (identity.userId) {
+                    savePayload.set('name', identity.userId);
+                    savePayload.set('externKey', identity.userId);
                 }
-            }
+                if (identity.lastName) savePayload.set('longName', identity.lastName);
+                if (identity.firstName) savePayload.set('foreName', identity.firstName);
 
-            if (saveRes.status >= 400 && saveRes.status !== 403 && saveRes.status !== 302) {
-                console.error(`WebUntis mutation failed. Status: ${saveRes.status}`);
-            } else if (saveRes.status === 403) {
-                throw new Error('WebUntis access denied (403). Write privileges might be missing or CSRF invalid.');
-            }
+                // Format YYYY-MM-DD as explicitly required by Dojo for birthDate
+                if (identity.birthday) {
+                    savePayload.set('birthDate', identity.birthday); // already in YYYY-MM-DD
+                }
 
-            this.invalidate();
+                // Identity uses strictly uppercase M, W, D
+                let webuntisGender = '';
+                if (identity.gender === 'M') webuntisGender = '2';
+                else if (identity.gender === 'W') webuntisGender = '1';
+                else if (identity.gender === 'D') webuntisGender = '3';
 
+                if (webuntisGender) {
+                    savePayload.set('genderId', webuntisGender);
+                }
+
+                // Honor majority toggle if passed in
+                if (identity.majority === true) {
+                    savePayload.set('majority', 'true');
+                    savePayload.set('_majority', 'on');
+                } else if (identity.majority === false) {
+                    // To set a checkbox to false in Spring, omit the boolean value but send the hidden _ parameter
+                    savePayload.set('_majority', 'on');
+                }
+
+                // Set exit date via entryExitDateRanges if provided (YYYYMMDD as number)
+                if (identity.exitDate) {
+                    const exitDateNum = parseInt(identity.exitDate.replace(/-/g, ''), 10);
+                    const entryExitDateRanges = JSON.stringify([
+                        { startDate: 0, endDate: exitDateNum },
+                        { startDate: 0, endDate: 0 }
+                    ]);
+                    savePayload.set('entryExitDateRanges', entryExitDateRanges);
+                }
+
+                savePayload.set('active', 'true');
+                savePayload.set('_active', 'on');
+
+                const payloadString = savePayload.toString();
+
+                const saveRes = await client.post(this.url + `studentform.do`, payloadString, {
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': csrfToken
+                    },
+                    validateStatus: false
+                });
+                this.lastSaveStatus = saveRes.status;
+                this.lastSaveHtml = typeof saveRes.data === 'string' ? saveRes.data.substring(0, 1500) : "JSON";
+
+                if (this._isUnauthenticatedResponse(saveRes)) {
+                    throw this._createAuthError(
+                        'WebUntis access denied (403). Write privileges might be missing or CSRF invalid.',
+                        saveRes.status || 403,
+                        saveRes
+                    );
+                }
+
+                if (saveRes.status === 200 && typeof saveRes.data === 'string') {
+                    if (saveRes.data.includes('this.setError(')) {
+                        // Extract the error message for logging
+                        const errorMatch = saveRes.data.match(/this\.setError\([^,]+,\s*'([^']+)'/);
+                        const errorMsg = errorMatch ? errorMatch[1] : 'Unknown Validation Error';
+                        throw new Error(`WebUntis validation error during save: ${errorMsg}`);
+                    } else {
+                        console.log("[WebUntis] Body returned instead of redirect, but no explicit error found.");
+                    }
+                }
+
+                if (saveRes.status >= 400 && saveRes.status !== 302) {
+                    console.error(`WebUntis mutation failed. Status: ${saveRes.status}`);
+                }
+
+                this.invalidate();
+            }, `changeIdentity(${identity.userId})`);
         } catch (e) {
             const formatted = formatAxiosError(e, `WebUntis changeIdentity error for ${identity.userId}`);
             console.error(formatted);
@@ -553,7 +735,7 @@ class WebUntisDomain extends ManagableDomain {
                 await this.changeIdentity({ userId, exitDate: exitDateStr });
                 updatedUsers.push(userId);
                 console.log(`[WebUntis] Exit date ${exitDateStr} set for ${userId}`);
-                await new Promise(r => setTimeout(r, 200));
+                await this._sleep(200);
             } catch (err) {
                 console.error(`[WebUntis] Error setting exit date for ${userId}:`, err.message);
             }
@@ -563,68 +745,18 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async readGuardians() {
-        let client = this.authClient;
-        if (!client) {
-            console.log('[WebUntis] Establishing session for readGuardians...');
-            client = await this._login();
-        }
-
         const fetchGuardiansConfig = config.webuntis?.fetchGuardians || 'name=LegalGuardian&format=csv&elementsForDate=false&klasseId=-1&schoolyearId=-1&searchString=&exitDateFilter=0&guardianFilterTypeId=-1&context=klasseId';
-        const requestUrl = this.url + this.reportPath + '?' + fetchGuardiansConfig;
-
-        const executeRead = async (activeClient) => {
-            const genRes = await this._requestReport(activeClient, requestUrl, 'Guardian report');
-
-            // If genRes.data is already CSV string (some reports return directly)
-            if (typeof genRes.data === 'string' && genRes.data.trim().length > 0 && !genRes.data.trim().startsWith('{')) {
-                console.log('[WebUntis] Guardian report returned CSV directly without polling.');
-                return this._parseGuardiansCsv(genRes.data);
-            }
-
-            const data = genRes.data?.data;
-            const messageId = data?.messageId;
-            const reportParams = data?.reportParams || '';
-            const reportMeta = {
-                reportName: data?.reportName,
-                format: data?.format || 'csv'
-            };
-
-            if (data?.error) {
-                console.error('[WebUntis] Guardian report returned error:', genRes.data);
-                throw new Error(`WebUntis report error for Guardian report. Server response: ${JSON.stringify(genRes.data)}`);
-            }
-
-            if (messageId === undefined || messageId === null) {
-                console.error('[WebUntis] Guardian report returned no messageId:', genRes.data);
-                throw new Error(`WebUntis did not return messageId for Guardian report. Server response: ${JSON.stringify(genRes.data)}`);
-            }
-
-            console.log(`[WebUntis] Guardian report queued (messageId: ${messageId}, finished: ${data?.finished}, reportParams: "${reportParams}"). Polling...`);
-            const csv = await this._pollReport(activeClient, messageId, reportParams, 'Guardian CSV', reportMeta);
-            return this._parseGuardiansCsv(csv);
-        };
 
         try {
-            return await executeRead(client);
+            return await this._withAuth(async (client) => {
+                const csv = await this._fetchReportCsv(client, fetchGuardiansConfig, 'Guardian');
+                return this._parseGuardiansCsv(csv);
+            }, 'readGuardians');
         } catch (e) {
-            // Check if session is truly expired (401 Unauthorized or 403 Forbidden)
-            const isAuthErr = e.response?.status === 401 || e.response?.status === 403 || e.message?.includes('401') || e.message?.includes('403');
-            if (this.authClient && isAuthErr) {
-                console.warn(`[WebUntis] readGuardians encountered HTTP ${e.response?.status || 'auth failure'}. Re-authenticating and retrying...`);
-                try {
-                    client = await this._login();
-                    return await executeRead(client);
-                } catch (retryErr) {
-                    const formatted = formatAxiosError(retryErr, 'WebUntis readGuardians error (after re-authentication)');
-                    console.error(formatted);
-                    if (retryErr.response?.data) {
-                        console.error('[WebUntis] Full error response data:', retryErr.response.data);
-                    }
-                    throw new Error(formatted);
-                }
-            }
-
-            const formatted = formatAxiosError(e, 'WebUntis readGuardians error');
+            const context = e._afterReAuth
+                ? 'WebUntis readGuardians error (after re-authentication)'
+                : 'WebUntis readGuardians error';
+            const formatted = formatAxiosError(e, context);
             console.error(formatted);
             if (e.response?.data) {
                 console.error('[WebUntis] Full error response data:', e.response.data);
@@ -684,10 +816,8 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async changeGuardian(guardian, studentAccounts) {
-        let client = this.authClient;
-        if (!client || !this.internalIds) {
-            await this.readIdentities(); // Establishes auth Client and populates this.internalIds
-            client = this.authClient;
+        if (!this.internalIds) {
+            await this.readIdentities(); // Populates this.internalIds and establishes session
         }
 
         const addGuardianPath = config.webuntis?.addGuardian || 'legalguardianform.do';
@@ -714,100 +844,97 @@ class WebUntisDomain extends ManagableDomain {
 
             const selId = guardian.id || '-1';
             const formGetUrl = `${guardianUrl}?selId=${encodeURIComponent(selId)}`;
-            console.log(`[WebUntis Guardian] Fetching form: GET ${formGetUrl}`);
-            const indexRes = await client.get(formGetUrl, {
-                headers: { 'X-Requested-With': 'XMLHttpRequest' },
-                validateStatus: false
-            });
-            const htmlStr = typeof indexRes.data === 'string' ? indexRes.data : JSON.stringify(indexRes.data);
 
-            const formFields = collectFormFields(htmlStr);
-            const byName = Object.fromEntries(formFields);
+            return await this._withAuth(async (client) => {
+                console.log(`[WebUntis Guardian] Fetching form: GET ${formGetUrl}`);
+                const indexRes = await client.get(formGetUrl, {
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    validateStatus: false
+                });
+                this._assertAuthenticated(indexRes, `fetching guardian form for ${guardian.email}`);
+                const htmlStr = typeof indexRes.data === 'string' ? indexRes.data : JSON.stringify(indexRes.data);
 
-            let csrfToken = byName._csrf || '';
-            if (!csrfToken) {
-                const csrfMatch = htmlStr.match(/"csrfToken"\s*:\s*"([^"]+)"/) || htmlStr.match(/csrfToken":"([^"]+)"/);
-                if (csrfMatch) csrfToken = csrfMatch[1];
-            }
-            if (!csrfToken) {
-                const fallbackCsrf = htmlStr.match(/<input[^>]+type="hidden"[^>]+name="_csrf"[^>]+value="([^"]+)"/i);
-                if (fallbackCsrf) csrfToken = fallbackCsrf[1];
-            }
+                const formFields = collectFormFields(htmlStr);
+                const byName = Object.fromEntries(formFields);
+                const csrfToken = byName._csrf || extractCsrfToken(htmlStr);
 
-            const existingStudentIds = extractGuardianStudentIds(htmlStr);
-            const mergedStudentIds = [...new Set([...existingStudentIds.map(String), ...studentInternalIds.map(String)])];
+                const existingStudentIds = extractGuardianStudentIds(htmlStr);
+                const mergedStudentIds = [...new Set([...existingStudentIds.map(String), ...studentInternalIds.map(String)])];
 
-            const payload = new URLSearchParams();
-            payload.append('change', 'change');
-            payload.append('id', String(selId));
-            payload.append('lastUpdate', byName.lastUpdate ?? '0');
-            payload.append('degree', byName.degree ?? '');
-            payload.append('lastName', guardian.lastName || byName.lastName || '');
-            payload.append('firstName', guardian.firstName || byName.firstName || '');
-            payload.append('shortName', byName.shortName ?? '');
-            payload.append('grade', byName.grade ?? '');
-            payload.append('postgrade', byName.postgrade ?? '');
-            payload.append('externKey', byName.externKey ?? '');
-            payload.append('nationalId', byName.nationalId ?? '');
-            payload.append('email', guardian.email || byName.email || '');
-            payload.append('phone', byName.phone ?? '');
-            payload.append('mobile', byName.mobile ?? '');
-            payload.append('street', byName.street ?? '');
-            payload.append('postalCode', byName.postalCode ?? '');
-            payload.append('city', byName.city ?? '');
-            payload.append('userName', byName.userName ?? '');
+                const payload = new URLSearchParams();
+                payload.append('change', 'change');
+                payload.append('id', String(selId));
+                payload.append('lastUpdate', byName.lastUpdate ?? '0');
+                payload.append('degree', byName.degree ?? '');
+                payload.append('lastName', guardian.lastName || byName.lastName || '');
+                payload.append('firstName', guardian.firstName || byName.firstName || '');
+                payload.append('shortName', byName.shortName ?? '');
+                payload.append('grade', byName.grade ?? '');
+                payload.append('postgrade', byName.postgrade ?? '');
+                payload.append('externKey', byName.externKey ?? '');
+                payload.append('nationalId', byName.nationalId ?? '');
+                payload.append('email', guardian.email || byName.email || '');
+                payload.append('phone', byName.phone ?? '');
+                payload.append('mobile', byName.mobile ?? '');
+                payload.append('street', byName.street ?? '');
+                payload.append('postalCode', byName.postalCode ?? '');
+                payload.append('city', byName.city ?? '');
+                payload.append('userName', byName.userName ?? '');
 
-            for (const stId of mergedStudentIds) {
-                payload.append('relatedStudentIds', stId);
-            }
-
-            if (csrfToken) payload.append('_csrf', csrfToken);
-
-            console.log(`[WebUntis Guardian] Saving guardian ${guardian.email} (id=${selId}, lastUpdate=${byName.lastUpdate ?? '0'}, userName=${byName.userName ?? ''}, students=[${mergedStudentIds.join(', ')}]): POST ${guardianUrl}`);
-            const saveRes = await client.post(guardianUrl, payload.toString(), {
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'X-CSRF-TOKEN': csrfToken || ''
-                },
-                validateStatus: false,
-                maxRedirects: 0
-            });
-
-            let jsonResp = typeof saveRes.data === 'object' && saveRes.data !== null ? saveRes.data : null;
-            if (!jsonResp && typeof saveRes.data === 'string' && saveRes.data.trim().startsWith('{')) {
-                try { jsonResp = JSON.parse(saveRes.data.trim()); } catch (_) {}
-            }
-
-            if (jsonResp) {
-                if (jsonResp.success === false) {
-                    const detail = (jsonResp.errors || []).map(e => e.message || e.id || String(e)).join('; ');
-                    throw new Error(`WebUntis Validierungsfehler für ${guardian.email}: ${detail || JSON.stringify(jsonResp)}`);
+                for (const stId of mergedStudentIds) {
+                    payload.append('relatedStudentIds', stId);
                 }
-                return { success: jsonResp.success === true, status: saveRes.status };
-            }
 
-            if (saveRes.status === 200 && typeof saveRes.data === 'string') {
-                let errorMsg = '';
-                const errorMatch = saveRes.data.match(/this\.setError\([^,]+,\s*'([^']+)'/);
-                if (errorMatch) {
-                    errorMsg = errorMatch[1];
-                } else {
-                    const errDiv = saveRes.data.match(/<div[^>]*class="[^"]*error[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
-                    if (errDiv) {
-                        errorMsg = errDiv[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                if (csrfToken) payload.append('_csrf', csrfToken);
+
+                console.log(`[WebUntis Guardian] Saving guardian ${guardian.email} (id=${selId}, lastUpdate=${byName.lastUpdate ?? '0'}, userName=${byName.userName ?? ''}, students=[${mergedStudentIds.join(', ')}]): POST ${guardianUrl}`);
+                const saveRes = await client.post(guardianUrl, payload.toString(), {
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': csrfToken || ''
+                    },
+                    validateStatus: false,
+                    maxRedirects: 0
+                });
+
+                if (this._isUnauthenticatedResponse(saveRes)) {
+                    throw this._createAuthError(
+                        `WebUntis Guardian access denied (${saveRes.status || 403}) for ${guardian.email}. Write privileges might be missing or CSRF invalid.`,
+                        saveRes.status || 403,
+                        saveRes
+                    );
+                }
+
+                const jsonResp = parseJsonSafe(saveRes.data);
+                if (jsonResp) {
+                    if (jsonResp.success === false) {
+                        const detail = (jsonResp.errors || []).map(e => e.message || e.id || String(e)).join('; ');
+                        throw new Error(`WebUntis Validierungsfehler für ${guardian.email}: ${detail || JSON.stringify(jsonResp)}`);
                     }
+                    return { success: jsonResp.success === true, status: saveRes.status };
                 }
-                throw new Error(`WebUntis Validierungsfehler für ${guardian.email}: ${errorMsg || 'Formular nicht gespeichert (HTTP 200 ohne Redirect)'}`);
-            }
 
-            if (saveRes.status >= 400 && saveRes.status !== 403 && saveRes.status !== 302) {
-                throw new Error(`WebUntis Guardian mutation failed for ${guardian.email}. Status: ${saveRes.status}`);
-            } else if (saveRes.status === 403) {
-                throw new Error(`WebUntis Guardian access denied (403) for ${guardian.email}. Write privileges might be missing or CSRF invalid.`);
-            }
+                if (saveRes.status === 200 && typeof saveRes.data === 'string') {
+                    let errorMsg = '';
+                    const errorMatch = saveRes.data.match(/this\.setError\([^,]+,\s*'([^']+)'/);
+                    if (errorMatch) {
+                        errorMsg = errorMatch[1];
+                    } else {
+                        const errDiv = saveRes.data.match(/<div[^>]*class="[^"]*error[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+                        if (errDiv) {
+                            errorMsg = errDiv[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                        }
+                    }
+                    throw new Error(`WebUntis Validierungsfehler für ${guardian.email}: ${errorMsg || 'Formular nicht gespeichert (HTTP 200 ohne Redirect)'}`);
+                }
 
-            return { success: saveRes.status === 302 || (saveRes.status < 400 && saveRes.status !== 200), status: saveRes.status };
+                if (saveRes.status >= 400 && saveRes.status !== 302) {
+                    throw new Error(`WebUntis Guardian mutation failed for ${guardian.email}. Status: ${saveRes.status}`);
+                }
+
+                return { success: saveRes.status === 302 || (saveRes.status < 400 && saveRes.status !== 200), status: saveRes.status };
+            }, `changeGuardian(${guardian.email})`);
 
         } catch (e) {
             const formatted = formatAxiosError(e, `WebUntis changeGuardian error for ${guardian.email}`);
@@ -817,33 +944,31 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async readUserGroups() {
-        let client = this.authClient;
-        if (!client) client = await this._login();
+        return this._withAuth(async (client) => {
+            const res = await client.get(`${this.url}usergrouplist.do`, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            });
+            this._assertAuthenticated(res, 'reading user groups');
+            const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+            const groups = [];
+            const seen = new Set();
+            const pattern = /loadContent\('usergroupform\?selId=(\d+)'\);void\(0\);"[^>]*>\s*([^<]+?)\s*<\/a>/g;
 
-        const res = await client.get(`${this.url}usergrouplist.do`, {
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-        const groups = [];
-        const seen = new Set();
-        const pattern = /loadContent\('usergroupform\?selId=(\d+)'\);void\(0\);"[^>]*>\s*([^<]+?)\s*<\/a>/g;
-
-        for (const match of html.matchAll(pattern)) {
-            const id = Number(match[1]);
-            if (seen.has(id)) continue;
-            seen.add(id);
-            groups.push({ id, name: unescapeHtml(match[2]).trim() });
-        }
-        return groups;
+            for (const match of html.matchAll(pattern)) {
+                const id = Number(match[1]);
+                if (seen.has(id)) continue;
+                seen.add(id);
+                groups.push({ id, name: unescapeHtml(match[2]).trim() });
+            }
+            return groups;
+        }, 'readUserGroups');
     }
 
-    async readUserGroup(id) {
-        let client = this.authClient;
-        if (!client) client = await this._login();
-
+    async _readUserGroupWithClient(client, id) {
         const res = await client.get(`${this.url}usergroupform.do?selId=${id}`, {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         });
+        this._assertAuthenticated(res, `reading user group ${id}`);
         const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
 
         const props = extractWidgetProps(html);
@@ -866,87 +991,97 @@ class WebUntisDomain extends ManagableDomain {
         };
     }
 
+    async readUserGroup(id) {
+        return this._withAuth(
+            (client) => this._readUserGroupWithClient(client, id),
+            `readUserGroup(${id})`
+        );
+    }
+
     async writeUserGroupMembers(group, memberIds, { name, allowEmpty = false } = {}) {
         if (memberIds.length === 0 && group.memberIds?.length > 0 && !allowEmpty) {
             throw new Error(`Refusing to empty group '${group.name}' — pass { allowEmpty: true } if intended.`);
         }
 
-        const payload = new URLSearchParams();
-        for (const [key, value] of group.fields) {
-            if (!['id', 'lastUpdate', 'name', group.memberFieldName].includes(key)) {
-                payload.append(key, value);
+        return this._withAuth(async (client, { isRetry }) => {
+            // If retrying after re-authentication, refresh group form to obtain a valid CSRF token for the new session
+            const activeGroup = isRetry ? await this._readUserGroupWithClient(client, group.id) : group;
+
+            const payload = new URLSearchParams();
+            for (const [key, value] of activeGroup.fields) {
+                if (!['id', 'lastUpdate', 'name', activeGroup.memberFieldName].includes(key)) {
+                    payload.append(key, value);
+                }
             }
-        }
 
-        payload.append('id', String(group.id));
-        payload.append('lastUpdate', String(group.lastUpdate));
-        payload.append('name', name ?? group.name);
-        payload.append('change', 'change');
-        for (const id of memberIds) {
-            payload.append(group.memberFieldName, String(id));
-        }
-
-        let client = this.authClient;
-        if (!client) client = await this._login();
-
-        const res = await client.post(`${this.url}usergroupform.do?selId=${group.id}`, payload.toString(), {
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN': group.csrf
+            payload.append('id', String(activeGroup.id));
+            payload.append('lastUpdate', String(activeGroup.lastUpdate));
+            payload.append('name', name ?? activeGroup.name);
+            payload.append('change', 'change');
+            for (const id of memberIds) {
+                payload.append(activeGroup.memberFieldName, String(id));
             }
-        });
 
-        const resBody = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-        const errors = [...resBody.matchAll(/setError\('([^']+)','([^']+)'/g)]
-            .map(([, field, message]) => `${field}: ${message}`);
-        if (errors.length > 0) {
-            throw new Error(`WebUntis rejected the group update: ${errors.join('; ')}`);
-        }
+            const res = await client.post(`${this.url}usergroupform.do?selId=${activeGroup.id}`, payload.toString(), {
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRF-TOKEN': activeGroup.csrf
+                }
+            });
 
-        let json = typeof res.data === 'object' ? res.data : null;
-        if (!json && typeof res.data === 'string' && res.data.trim().startsWith('{')) {
-            try { json = JSON.parse(res.data.trim()); } catch {}
-        }
-        if (json && json.success === false) {
-            const detail = (json.errors || []).map((e) => e.message || e.id || String(e)).join('; ');
-            throw new Error(`WebUntis rejected the group update${detail ? `: ${detail}` : ''}`);
-        }
-        if (res.status >= 400) {
-            throw new Error(`WebUntis group update failed with HTTP ${res.status}`);
-        }
+            this._assertAuthenticated(res, `updating group '${activeGroup.name}'`);
 
-        return { status: res.status, memberCount: memberIds.length };
+            const resBody = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+            const errors = [...resBody.matchAll(/setError\('([^']+)','([^']+)'/g)]
+                .map(([, field, message]) => `${field}: ${message}`);
+            if (errors.length > 0) {
+                throw new Error(`WebUntis rejected the group update: ${errors.join('; ')}`);
+            }
+
+            const json = parseJsonSafe(res.data);
+            if (json && json.success === false) {
+                const detail = (json.errors || []).map((e) => e.message || e.id || String(e)).join('; ');
+                throw new Error(`WebUntis rejected the group update${detail ? `: ${detail}` : ''}`);
+            }
+            if (res.status >= 400) {
+                throw new Error(`WebUntis group update failed with HTTP ${res.status}`);
+            }
+
+            return { status: res.status, memberCount: memberIds.length };
+        }, `writeUserGroupMembers(${group.name})`);
     }
 
     async getRestToken({ refresh = false } = {}) {
-        if (!refresh && this._bearerToken && Date.now() - (this._bearerTokenAt || 0) < 12 * 60 * 1000) {
+        if (!refresh && this._bearerToken && !this._isSessionExpired() && Date.now() - (this._bearerTokenAt || 0) < 12 * 60 * 1000) {
             return this._bearerToken;
         }
 
-        let client = this.authClient;
-        if (!client) client = await this._login();
+        return this._withAuth(async (client) => {
+            const tokenUrl = `${this.url}api/token/new`;
+            const res = await client.get(tokenUrl, {
+                headers: { Accept: '*/*' },
+                validateStatus: () => true
+            });
 
-        const tokenUrl = `${this.url}api/token/new`;
-        const res = await client.get(tokenUrl, {
-            headers: { Accept: '*/*' },
-            validateStatus: () => true
-        });
+            const token = (typeof res.data === 'string' ? res.data : JSON.stringify(res.data)).trim();
+            if (res.status !== 200 || !token.startsWith('eyJ') || this._isUnauthenticatedResponse(res)) {
+                throw this._createAuthError(
+                    `Could not obtain WebUntis REST token (HTTP ${res.status}): ${token.substring(0, 100)}`,
+                    res.status || 401,
+                    res
+                );
+            }
 
-        const token = (typeof res.data === 'string' ? res.data : JSON.stringify(res.data)).trim();
-        if (res.status !== 200 || !token.startsWith('eyJ')) {
-            throw new Error(`Could not obtain WebUntis REST token (HTTP ${res.status}): ${token.substring(0, 100)}`);
-        }
-
-        this._bearerToken = token;
-        this._bearerTokenAt = Date.now();
-        return token;
+            this._bearerToken = token;
+            this._bearerTokenAt = Date.now();
+            return token;
+        }, 'getRestToken');
     }
 
     async requestRestJson(method, path, body, { retryOn401 = true } = {}) {
         const token = await this.getRestToken();
-        let client = this.authClient;
-        if (!client) client = await this._login();
+        const { client } = await this._ensureSession();
 
         const cleanPath = path.startsWith('/') ? path.substring(1) : path;
         const fullUrl = path.startsWith('http') ? path : `${this.url}${cleanPath}`;
@@ -964,9 +1099,14 @@ class WebUntisDomain extends ManagableDomain {
         });
 
         if (res.status === 401 && retryOn401) {
-            console.log('[WebUntis] REST token rejected (401) — renewing token...');
+            console.log('[WebUntis] REST token rejected (HTTP 401) — renewing token...');
+            // Reuses the cookie session if still alive; transparently re-authenticates via _withAuth if expired
             await this.getRestToken({ refresh: true });
             return this.requestRestJson(method, path, body, { retryOn401: false });
+        }
+
+        if (res.status >= 200 && res.status < 400) {
+            this._touchSession();
         }
 
         return { status: res.status, data: res.data };
@@ -1011,41 +1151,57 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async markAbsencesChecked(periodId) {
-        let client = this.authClient;
-        if (!client) client = await this._login();
+        return this._withAuth(async (client) => {
+            const path = `classregpage.do?ttid=${periodId}&isBlockSelected=false&request.preventCache=${Date.now()}`;
+            const getRes = await client.get(`${this.url}${path}`, {
+                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+            });
+            this._assertAuthenticated(getRes, `loading classregpage for period ${periodId}`);
 
-        const path = `classregpage.do?ttid=${periodId}&isBlockSelected=false&request.preventCache=${Date.now()}`;
-        const getRes = await client.get(`${this.url}${path}`, {
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        const html = typeof getRes.data === 'string' ? getRes.data : JSON.stringify(getRes.data);
-        const fields = collectFormFields(html);
-        const csrf = Object.fromEntries(fields)._csrf || '';
+            const html = typeof getRes.data === 'string' ? getRes.data : JSON.stringify(getRes.data);
+            const fields = collectFormFields(html);
+            const csrf = Object.fromEntries(fields)._csrf || '';
 
-        const payload = new URLSearchParams();
-        for (const [k, v] of fields) {
-            payload.append(k, v);
-        }
-        payload.append('absencechecked', 'absencechecked');
-
-        const postRes = await client.post(`${this.url}classregpage.do?ttid=${periodId}&isBlockSelected=false`, payload.toString(), {
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN': csrf
+            const payload = new URLSearchParams();
+            for (const [k, v] of fields) {
+                payload.append(k, v);
             }
-        });
+            payload.append('absencechecked', 'absencechecked');
 
-        let json = typeof postRes.data === 'object' ? postRes.data : null;
-        if (!json && typeof postRes.data === 'string' && postRes.data.trim().startsWith('{')) {
-            try { json = JSON.parse(postRes.data.trim()); } catch {}
-        }
-        if (!json || json.success !== true) {
-            throw new Error(`Absence check rejected (HTTP ${postRes.status}): ${JSON.stringify(postRes.data || '')}`);
-        }
-        const checked = Array.isArray(json.args?.[0]) ? json.args[0] : [periodId];
-        return checked;
+            const postRes = await client.post(`${this.url}classregpage.do?ttid=${periodId}&isBlockSelected=false`, payload.toString(), {
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRF-TOKEN': csrf
+                }
+            });
+
+            this._assertAuthenticated(postRes, `marking absences checked for period ${periodId}`);
+
+            const json = parseJsonSafe(postRes.data);
+            if (!json || json.success !== true) {
+                throw new Error(`Absence check rejected (HTTP ${postRes.status}): ${JSON.stringify(postRes.data || '')}`);
+            }
+            const checked = Array.isArray(json.args?.[0]) ? json.args[0] : [periodId];
+            return checked;
+        }, `markAbsencesChecked(${periodId})`);
     }
+}
+
+function parseJsonSafe(data) {
+    if (data && typeof data === 'object') return data;
+    if (typeof data === 'string' && data.trim().startsWith('{')) {
+        try { return JSON.parse(data.trim()); } catch (_) {}
+    }
+    return null;
+}
+
+function extractCsrfToken(data) {
+    const htmlStr = typeof data === 'string' ? data : JSON.stringify(data || '');
+    const jsonMatch = htmlStr.match(/"csrfToken"\s*:\s*"([^"]+)"/) || htmlStr.match(/csrfToken":"([^"]+)"/);
+    if (jsonMatch) return jsonMatch[1];
+    const inputMatch = htmlStr.match(/<input[^>]+type="hidden"[^>]+name="_csrf"[^>]+value="([^"]+)"/i);
+    return inputMatch ? inputMatch[1] : '';
 }
 
 const HTML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };

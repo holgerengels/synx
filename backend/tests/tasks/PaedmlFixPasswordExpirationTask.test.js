@@ -22,7 +22,8 @@ const mockSearchEntries = [
             sAMAccountName: 'student1',
             cn: 'student1',
             userAccountControl: '512', // Expires
-            accountExpires: '0'
+            accountExpires: '0',
+            pwdLastSet: '0' // Must change password
         }
     },
     {
@@ -31,7 +32,8 @@ const mockSearchEntries = [
             sAMAccountName: 'student2',
             cn: 'student2',
             userAccountControl: '66048', // 512 | 0x10000 -> Already never expires
-            accountExpires: '0'
+            accountExpires: '0',
+            pwdLastSet: '133000000000000000'
         }
     },
     {
@@ -40,7 +42,8 @@ const mockSearchEntries = [
             sAMAccountName: 'student3',
             cn: 'student3',
             userAccountControl: '512', // Expires
-            accountExpires: '133000000000000000' // Also has account expiration
+            accountExpires: '133000000000000000', // Also has account expiration
+            pwdLastSet: '133000000000000000'
         }
     }
 ];
@@ -106,13 +109,9 @@ describe('PaedmlFixPasswordExpirationTask', () => {
         expect(result.success).toBe(true);
         expect(result.details.totalStudents).toBe(3);
         expect(result.details.alreadyNeverExpires).toBe(1); // student2
-        expect(result.details.totalPending).toBe(2); // student1 and student3
-        expect(result.details.changed).toHaveLength(2);
-
-        // student1 should have userAccountControl updated to 66048
-        const s1Change = result.details.changed.find(c => c.id === 'student1');
-        expect(s1Change).toBeDefined();
-        expect(s1Change.new.userAccountControl).toBe('66048');
+        expect(result.details.pendingInitialPasswordChange).toBe(1); // student1 (pwdLastSet == 0)
+        expect(result.details.totalPending).toBe(1); // student3
+        expect(result.details.changed).toHaveLength(1);
 
         // student3 should have userAccountControl 66048 and accountExpires '0'
         const s3Change = result.details.changed.find(c => c.id === 'student3');
@@ -120,8 +119,8 @@ describe('PaedmlFixPasswordExpirationTask', () => {
         expect(s3Change.new.userAccountControl).toBe('66048');
         expect(s3Change.new.accountExpires).toBe('0');
 
-        // Check that mockSend was called twice (once for student1, once for student3)
-        expect(mockSend).toHaveBeenCalledTimes(2);
+        // Check that mockSend was called once (for student3 only; student1 skipped)
+        expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     test('respects devMode write limit', async () => {
@@ -131,10 +130,9 @@ describe('PaedmlFixPasswordExpirationTask', () => {
         const result = await task.execute();
         expect(result.success).toBe(true);
         expect(result.devMode).toBe(true);
-        expect(result.details.totalPending).toBe(2);
-        // In dev mode, only 1 entry is updated
+        expect(result.details.totalPending).toBe(1);
         expect(result.details.changed).toHaveLength(1);
-        expect(result.details.skipped).toBe(1);
+        expect(result.details.skipped).toBe(0);
         expect(mockSend).toHaveBeenCalledTimes(1);
 
         config.settings.devMode = false;
@@ -153,6 +151,27 @@ describe('PaedmlFixPasswordExpirationTask', () => {
             config.paedml = paedmlConf;
             delete config.ldap;
         }
+    });
+
+    test('skips accounts with pwdLastSet == 0 and updates them once password has been changed', async () => {
+        // Account has changed password (pwdLastSet > 0)
+        jest.spyOn(task, '_readStudentEntries').mockResolvedValueOnce([
+            {
+                dn: 'CN=studentChanged,OU=Students,DC=test',
+                sAMAccountName: 'studentChanged',
+                cn: 'studentChanged',
+                userAccountControl: '512', // Expires
+                accountExpires: '0',
+                pwdLastSet: '133500000000000000' // Password already changed!
+            }
+        ]);
+
+        const result = await task.execute();
+        expect(result.success).toBe(true);
+        expect(result.details.pendingInitialPasswordChange).toBe(0);
+        expect(result.details.changed).toHaveLength(1);
+        expect(result.details.changed[0].id).toBe('studentChanged');
+        expect(result.details.changed[0].new.userAccountControl).toBe('66048');
     });
 
     test('format produces correct HTML messages', () => {
