@@ -220,7 +220,7 @@
       "titel": "WebUntis Benutzergruppen syncen",
       "description": "Ordnet Schüler*innen Ü18 ohne Attestpflicht der Gruppe 'Schüler*innen Ü18' zu, alle anderen der Gruppe 'Schüler*innen'.",
       "class": "WebUntisGroupSyncTask",
-      "schedule": "0 5 * * *"
+      "schedule": "10 5 * * *"
     },
     {
       "name": "web-untis-classreg-cleanup",

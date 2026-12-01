@@ -9,7 +9,12 @@ const UF_DONT_EXPIRE_PASSWD = 0x10000; // 65536
  * PaedmlFixPasswordExpirationTask
  *
  * Finds student accounts in the PaedML / Active Directory LDAP whose passwords
- * or accounts have an expiration configured, and removes the expiration.
+ * have already been changed (pwdLastSet != 0) but have an expiration configured,
+ * and sets them to never expire.
+ *
+ * Accounts with pwdLastSet == 0 (initial password / password change required)
+ * are skipped so students are still forced to change their initial password
+ * at a Windows PC.
  *
  * Password expiration is controlled by the DONT_EXPIRE_PASSWORD flag (0x10000)
  * in userAccountControl. If not set, the password expires after domain maxPwdAge.
@@ -44,11 +49,24 @@ class PaedmlFixPasswordExpirationTask extends Task {
             };
         }
 
-        // ── Step 2: Identify accounts where password/account expires ──────
+        // ── Step 2: Identify accounts where password was changed and expires ──────
         const entriesToUpdate = [];
         let alreadyNeverExpires = 0;
+        let pendingInitialPasswordChange = 0;
 
         for (const entry of entries) {
+            const pwdLastSet = entry.pwdLastSet !== undefined && entry.pwdLastSet !== null
+                ? entry.pwdLastSet.toString().trim()
+                : null;
+            const isInitialPassword = pwdLastSet === '0';
+
+            // Accounts with initial password (pwdLastSet == 0) must change their
+            // password first at a Windows PC; do not set 'never expires' yet.
+            if (isInitialPassword) {
+                pendingInitialPasswordChange++;
+                continue;
+            }
+
             const uac = parseInt(entry.userAccountControl, 10) || 512;
             const passwordExpires = (uac & UF_DONT_EXPIRE_PASSWD) === 0;
 
@@ -113,6 +131,7 @@ class PaedmlFixPasswordExpirationTask extends Task {
             details: {
                 totalStudents: entries.length,
                 alreadyNeverExpires,
+                pendingInitialPasswordChange,
                 totalPending: entriesToUpdate.length,
                 changed: applied,
                 errors,
@@ -289,6 +308,10 @@ class PaedmlFixPasswordExpirationTask extends Task {
             html += `<div style="color:var(--wa-color-neutral-500)">Alle Kennwörter ohne Ablaufdatum (${neverExpiresCount})${suffix}</div>`;
         } else {
             html += `<div style="color:var(--wa-color-neutral-500)">Keine Konten aktualisiert${suffix}</div>`;
+        }
+
+        if (details.pendingInitialPasswordChange > 0) {
+            html += `<div style="color:var(--wa-color-neutral-500); font-size: 0.9em;">${details.pendingInitialPasswordChange} mit ausstehender Erst-Kennwortänderung</div>`;
         }
 
         if (details.errors && details.errors.length > 0) {
