@@ -121,7 +121,10 @@ class WebUntisDomain extends ManagableDomain {
         const err = new Error(message);
         err.status = status;
         err.isWebUntisAuthError = true;
-        if (response) err.response = response;
+        if (response) {
+            err.response = response;
+            if (response.config) err.config = response.config;
+        }
         return err;
     }
 
@@ -132,6 +135,13 @@ class WebUntisDomain extends ManagableDomain {
         return status === 401 || status === 403;
     }
 
+    _isLoginFormHtml(data) {
+        return typeof data === 'string' && (
+            data.includes('name="j_username"') ||
+            /action=["'][^"']*j_spring_security_check/i.test(data)
+        );
+    }
+
     _isUnauthenticatedResponse(res) {
         if (!res) return false;
         if (res.status === 401 || res.status === 403) return true;
@@ -139,7 +149,7 @@ class WebUntisDomain extends ManagableDomain {
         if (res.status >= 300 && res.status < 400 && (location.includes('login') || location.includes('school_not_found'))) {
             return true;
         }
-        if (typeof res.data === 'string' && (res.data.includes('j_spring_security_check') || res.data.includes('name="j_username"'))) {
+        if (this._isLoginFormHtml(res.data)) {
             return true;
         }
         return !!(res.data && typeof res.data === 'object' && res.data.state === 'NO_MANDANT');
@@ -178,7 +188,7 @@ class WebUntisDomain extends ManagableDomain {
             return { ok: true };
         }
 
-        if (typeof loginRes.data === 'string' && (loginRes.data.includes('j_spring_security_check') || loginRes.data.includes('name="j_username"'))) {
+        if (this._isLoginFormHtml(loginRes.data)) {
             return { ok: false, reason: 'Returned login form instead of authenticated session' };
         }
 
@@ -208,7 +218,7 @@ class WebUntisDomain extends ManagableDomain {
     async _withAuth(operation, label = 'operation') {
         const { client, fresh } = await this._ensureSession();
         try {
-            const result = await operation(client, { isRetry: false });
+            const result = await operation(client, { isRetry: false, isFreshSession: fresh });
             this._touchSession();
             return result;
         } catch (err) {
@@ -225,7 +235,7 @@ class WebUntisDomain extends ManagableDomain {
             console.warn(`[WebUntis] ${label} encountered HTTP ${err.response?.status || err.status || 'auth failure'} on existing session. Re-authenticating and retrying...`);
             const { client: freshClient } = await this._ensureSession({ forceRefresh: true, failedClient: client });
             try {
-                const result = await operation(freshClient, { isRetry: true });
+                const result = await operation(freshClient, { isRetry: true, isFreshSession: true });
                 this._touchSession();
                 return result;
             } catch (retryErr) {
@@ -310,6 +320,7 @@ class WebUntisDomain extends ManagableDomain {
                     console.error('[WebUntis] Poll error response data:', err.response.data);
                 }
                 const wrapped = new Error(pollErr);
+                if (err.config) wrapped.config = err.config;
                 if (err.response) wrapped.response = err.response;
                 if (err.status) wrapped.status = err.status;
                 if (this._isAuthError(err)) wrapped.isWebUntisAuthError = true;
@@ -1003,9 +1014,10 @@ class WebUntisDomain extends ManagableDomain {
             throw new Error(`Refusing to empty group '${group.name}' — pass { allowEmpty: true } if intended.`);
         }
 
-        return this._withAuth(async (client, { isRetry }) => {
-            // If retrying after re-authentication, refresh group form to obtain a valid CSRF token for the new session
-            const activeGroup = isRetry ? await this._readUserGroupWithClient(client, group.id) : group;
+        return this._withAuth(async (client, { isRetry, isFreshSession }) => {
+            // Whenever a fresh session was established (proactively or on retry), refresh group form
+            // so the CSRF token and lastUpdate belong to the active session.
+            const activeGroup = (isRetry || isFreshSession) ? await this._readUserGroupWithClient(client, group.id) : group;
 
             const payload = new URLSearchParams();
             for (const [key, value] of activeGroup.fields) {
@@ -1080,8 +1092,9 @@ class WebUntisDomain extends ManagableDomain {
     }
 
     async requestRestJson(method, path, body, { retryOn401 = true } = {}) {
+        await this._ensureSession();
         const token = await this.getRestToken();
-        const { client } = await this._ensureSession();
+        const client = this.authClient;
 
         const cleanPath = path.startsWith('/') ? path.substring(1) : path;
         const fullUrl = path.startsWith('http') ? path : `${this.url}${cleanPath}`;
