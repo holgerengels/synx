@@ -422,5 +422,47 @@ describe('WebUntisDomain session management & re-authentication', () => {
             expect(sentParams.getAll('relatedStudentIds')).toEqual(['101', '202']);
             expect(postCall[2].headers['X-CSRF-TOKEN']).toBe('g-csrf-99');
         });
+
+        it('refreshes group CSRF in writeUserGroupMembers() when session was proactively renewed', async () => {
+            const staleClient = makeMockAxiosClient();
+            const freshClient = makeMockAxiosClient({
+                get: (url) => {
+                    if (url.includes('usergroupform.do?selId=29')) {
+                        return Promise.resolve({
+                            status: 200,
+                            data: '<input type="hidden" name="_csrf" value="new-group-csrf"><input type="hidden" name="id" value="29"><input type="hidden" name="lastUpdate" value="77"><input type="text" name="name" value="Ü18">'
+                        });
+                    }
+                    return Promise.resolve({ status: 200, data: '' });
+                },
+                post: (url) => {
+                    if (url.includes('usergroupform.do')) {
+                        return Promise.resolve({ status: 200, data: { success: true } });
+                    }
+                    return Promise.resolve({ status: 302, headers: { location: '/WebUntis/index.do' }, data: '' });
+                }
+            });
+            axios.create.mockReturnValueOnce(freshClient);
+
+            // Simulate expired session (>15 min idle) while caller holds an older group object
+            domain.authClient = staleClient;
+            domain._sessionLastUsedAt = Date.now() - 20 * 60 * 1000;
+
+            const oldGroup = {
+                id: 29,
+                name: 'Ü18',
+                lastUpdate: '10',
+                csrf: 'stale-group-csrf',
+                memberIds: [101],
+                memberFieldName: 'userIds',
+                fields: [['id', '29']]
+            };
+
+            const res = await domain.writeUserGroupMembers(oldGroup, [101, 102]);
+            expect(res).toEqual({ status: 200, memberCount: 2 });
+            const groupPost = freshClient.post.mock.calls.find(([u]) => u.includes('usergroupform.do'));
+            expect(groupPost).toBeDefined();
+            expect(groupPost[2].headers['X-CSRF-TOKEN']).toBe('new-group-csrf');
+        });
     });
 });
