@@ -315,8 +315,13 @@ async function main() {
 
     const initialPassword = opts.initialPassword ||
         settings.schulkonsole?.initialPassword ||
-        settings.initialPassword ||
-        'Start123!';
+        settings.initialPassword;
+
+    if (!initialPassword) {
+        console.error(`❌ Fehler: Kein Initialpasswort konfiguriert.`);
+        console.error(`   Erwartet: "schulkonsole.initialPassword" in ${settingsPath} oder Parameter --initial-password <pw>.`);
+        process.exit(1);
+    }
 
     if (!ldapConfig.url) {
         console.error(`❌ Fehler: Keine LDAP-Konfiguration in ${settingsPath} gefunden.`);
@@ -332,7 +337,7 @@ async function main() {
     console.log(`Modus:            ${opts.apply ? '🔴 APPLY (Änderungen werden geschrieben)' : '🟢 DRY-RUN (Nur Prüfung, keine Änderungen)'}`);
     console.log(`LDAP URL:         ${ldapConfig.url}`);
     console.log(`Userbase:         ${ldapConfig.studentUserbase || ldapConfig.basedn}`);
-    console.log(`Initial-Passwort: ${initialPassword ? '*** (aus settings.json)' : 'NICHT GESETZT'}`);
+    console.log(`Initial-Passwort: *** (${opts.initialPassword ? 'aus --initial-password' : 'aus settings.json'})`);
     if (opts.limit) console.log(`Limit:            Maximal ${opts.limit} Konten`);
     if (opts.user) console.log(`Filter:           Nur Benutzer '${opts.user}'`);
     console.log('-'.repeat(70));
