@@ -33,3 +33,9 @@ coverage/
 .env
 .env.*
 !.env.example
+
+# Backups & editor swap files
+*.old
+*.swp
+*.swo
+
