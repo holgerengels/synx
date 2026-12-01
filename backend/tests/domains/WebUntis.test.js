@@ -341,6 +341,29 @@ describe('WebUntisDomain session management & re-authentication', () => {
             expect(studentPost[2].headers['X-CSRF-TOKEN']).toBe('fresh-csrf-123');
         });
 
+        it('throws on HTTP >= 400 and JSON success:false in changeIdentity() instead of silently succeeding', async () => {
+            const client500 = makeMockAxiosClient({
+                get: () => Promise.resolve({ status: 200, data: '{"csrfToken":"tok"}' }),
+                post: () => Promise.resolve({ status: 500, statusText: 'Internal Server Error', data: 'Server error' })
+            });
+            domain.authClient = client500;
+            domain._sessionLastUsedAt = Date.now();
+            domain.internalIds = { 'muster.max': '999' };
+
+            await expect(domain.changeIdentity({ userId: 'muster.max', majority: true }))
+                .rejects.toThrow(/HTTP 500/);
+
+            const clientJsonErr = makeMockAxiosClient({
+                get: () => Promise.resolve({ status: 200, data: '{"csrfToken":"tok"}' }),
+                post: () => Promise.resolve({ status: 200, data: { success: false, errors: [{ message: 'Ungültiges Datum' }] } })
+            });
+            domain.authClient = clientJsonErr;
+            domain._sessionLastUsedAt = Date.now();
+
+            await expect(domain.changeIdentity({ userId: 'muster.max', majority: true }))
+                .rejects.toThrow(/Ungültiges Datum/);
+        });
+
         it('re-authenticates in markAbsencesChecked() when classregpage.do returns 403', async () => {
             const staleClient = makeMockAxiosClient({
                 get: (url) => Promise.reject(makeAxiosError(403, url))
