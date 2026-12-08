@@ -262,21 +262,12 @@ async function runAction(act, contextName) {
             toast.show(msgHtml, 'success');
             
             // Auto reload contextual layout
-            if (contextName.includes('-')) {
-                // It's a diff view, just refresh diff
+            if (findDiff(contextName)) {
+                // It's a diff card, just refresh diff
                 refreshDiff(contextName, true);
             } else {
+                // It's a domain card; refreshDomain also refreshes all connected diffs
                 refreshDomain(contextName);
-                
-                // Diff tables connected to this domain also likely changed!
-                if(props.config && props.config.diffs) {
-                    for(const df of props.config.diffs) {
-                        const { source, target } = getDiffDomains(df);
-                        if(source === contextName || target === contextName) {
-                            refreshDiff(df.name, true);
-                        }
-                    }
-                }
             }
         } else {
             if (reqTaskName !== 'nextcloud-remnants-list') {
