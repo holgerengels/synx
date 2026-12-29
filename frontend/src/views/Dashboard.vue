@@ -27,7 +27,7 @@
     <wa-dialog :label="reportDialogTitle" :open="isDialogOpen" @wa-after-hide="isDialogOpen = false" style="--width: 800px; --body-spacing: 0;">
       
       <!-- Standard HTML Reports -->
-      <div v-if="reportDialogContent" v-html="reportDialogContent" style="padding: 1rem; font-size: 0.9em;"></div>
+      <div v-if="reportDialogContent" v-safe-html="reportDialogContent" style="padding: 1rem; font-size: 0.9em;"></div>
 
       <div slot="footer" style="display:flex; justify-content:flex-end; gap:0.5rem;">
           <wa-button variant="neutral" @click="isDialogOpen = false">Schließen</wa-button>
@@ -52,6 +52,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
 import axios from 'axios';
+import { vSafeHtml } from '../utils/safeHtml.js';
 import DomainCard from '../components/DomainCard.vue';
 import DiffCard from '../components/DiffCard.vue';
 import RemnantsDialog from '../components/RemnantsDialog.vue';

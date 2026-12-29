@@ -107,13 +107,19 @@ Für interne Server mit selbstsignierten Zertifikaten wird ein TrustStore konfig
 
 Im Docker-Container wird `host.docker.internal:host-gateway` als Extra-Host konfiguriert, um auf Services auf dem Docker-Host zugreifen zu können.
 
-## Reverse Proxy (Nginx)
+## Reverse Proxy (Caddy)
 
-Für die Produktionsumgebung empfiehlt sich ein Nginx-Reverse-Proxy vor dem Synx-Container:
+Caddy übernimmt die SSL-Terminierung und leitet an Port 3001 weiter. Das Caddyfile liegt in der Server-Config, nicht im Repo.
 
-- SSL-Terminierung
-- WebSocket-Support (für zukünftige Live-Updates)
-- Weiterleitung auf Port 3001
+HTML in Logs, Berichten und Toasts wird im Frontend bereinigt (`v-safe-html`, nie `v-html` verwenden). Als zweite Schutzschicht empfehlen sich diese Header:
+
+```
+header {
+    Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    X-Content-Type-Options nosniff
+    Referrer-Policy same-origin
+}
+```
 
 ## Monitoring
 

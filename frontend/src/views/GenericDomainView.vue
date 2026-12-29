@@ -36,7 +36,7 @@
 
     <!-- Action Report Dialog -->
     <wa-dialog :label="dialogTitle" :open="isDialogOpen" @wa-after-hide="isDialogOpen = false" style="--width: 800px; --body-spacing: 0;">
-      <div v-if="dialogContent" v-html="dialogContent" style="padding: 1rem; font-size: 0.9em;"></div>
+      <div v-if="dialogContent" v-safe-html="dialogContent" style="padding: 1rem; font-size: 0.9em;"></div>
     </wa-dialog>
     <div v-if="error" class="error">{{ error }}</div>
     
@@ -83,6 +83,7 @@
 <script setup>
 import { ref, computed, onMounted, watch, inject } from 'vue';
 import axios from 'axios';
+import { vSafeHtml } from '../utils/safeHtml.js';
 import { getBrandColor } from '../utils/brandColors.js';
 import { useToast } from '../composables/useToast';
 

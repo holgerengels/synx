@@ -154,7 +154,7 @@
               </td>
               <td>{{ log.durationMs !== undefined && log.durationMs !== null ? log.durationMs : '-' }}</td>
               <td>
-                <span class="diff-summary" v-html="log.summaryHtml || '-'"></span>
+                <span class="diff-summary" v-safe-html="log.summaryHtml || '-'"></span>
               </td>
               <td>
                 <wa-button 
@@ -222,6 +222,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import axios from 'axios';
+import { vSafeHtml } from '../utils/safeHtml.js';
 
 const route = useRoute();
 const router = useRouter();
