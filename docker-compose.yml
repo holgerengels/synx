@@ -3,7 +3,7 @@ services:
     image: mongo:latest
     container_name: synx_mongo
     ports:
-      - "27019:27017"
+      - "127.0.0.1:27019:27017"
     volumes:
       - mongo_data:/data/db
     restart: unless-stopped
@@ -12,7 +12,7 @@ services:
     image: mysql:8
     container_name: synx_mysql
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     environment:
       MYSQL_ROOT_PASSWORD: synx
       MYSQL_DATABASE: untis
@@ -24,7 +24,7 @@ services:
     image: postgres:17
     container_name: synx_postgres
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     environment:
       POSTGRES_PASSWORD: synx
       POSTGRES_DB: asv
