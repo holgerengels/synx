@@ -3,6 +3,8 @@ const mongoose = require('mongoose');
 const config = require('../src/config');
 
 const RESPONSE_WAIT_MS = 100;
+// Without --apply the matching rooms are only listed
+const APPLY = process.argv.includes('--apply');
 
 const moodleRoomSchema = new mongoose.Schema({
     courseId: { type: Number, required: true, unique: true },
@@ -184,17 +186,20 @@ async function main() {
 
         if (isMoodleRoom || isMoodleSpace) {
             console.log(`\nMatching Moodle room/space found: "${roomName}" (Alias: ${alias}, ID: ${roomId})`);
+            deletedCount++;
+            if (!APPLY) continue;
             await deleteMatrixRoom(homeserverUrl, token, adminRoomId, userId, roomId, roomName);
             
             // Also clean up any tracking records in DB if they exist
             await MoodleRoomModel.deleteOne({ roomId });
             await MoodleSpaceModel.deleteOne({ spaceId: roomId });
-            deletedCount++;
         }
     }
 
     await mongoose.disconnect();
-    console.log(`\nWipe completed. Deleted ${deletedCount} Moodle rooms/spaces.`);
+    console.log(APPLY
+        ? `\nWipe completed. Deleted ${deletedCount} Moodle rooms/spaces.`
+        : `\nDry run, nothing deleted. ${deletedCount} Moodle rooms/spaces match. Use --apply to delete them.`);
 }
 
 main().catch(e => {

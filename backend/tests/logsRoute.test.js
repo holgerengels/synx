@@ -18,7 +18,7 @@ jest.mock('ldapjs', () => ({
 // Mock config
 jest.mock('../src/config', () => ({
     settings: { devMode: true },
-    categories: [],
+    categories: [{ name: 'students' }],
     domains: [],
     diffs: [],
     tasks: [{ name: 'scheduled-task', schedule: '0 2 * * *' }]

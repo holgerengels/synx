@@ -26,7 +26,7 @@ jest.mock('../../src/utils/logger', () => ({
 // Mock config
 jest.mock('../../src/config', () => ({
     settings: { devMode: true },
-    categories: [],
+    categories: [{ name: 'students' }],
     domains: [],
     diffs: [],
     tasks: []

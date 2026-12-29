@@ -5,6 +5,8 @@ const routes = require('./routes');
 const path = require('path');
 
 const app = express();
+// Exactly one reverse proxy (Caddy) in front: needed for the client IP in the login rate limit
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3001;
 
 const mongoose = require('mongoose');
@@ -12,6 +14,10 @@ const config = require('./config');
 
 const { registerDomain } = require('./domains/registry');
 const { domains } = require('./domains/index');
+
+if (!config.categories?.length) {
+    console.warn('[Config] Keine "categories" konfiguriert: Niemand hat Zugriff (Ausnahme: MOCK_DOMAINS=true).');
+}
 
 if (config.domains) {
     config.domains.forEach(d => {

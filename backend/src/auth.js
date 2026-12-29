@@ -38,142 +38,112 @@ if (!SECRET_KEY || !REFRESH_SECRET_KEY) {
 
 const ACCESS_TOKEN_EXPIRY = '1h';
 const REFRESH_TOKEN_EXPIRY = (settings.server && settings.server.refreshTokenExpiry) || '30d';
+const UF_ACCOUNTDISABLE = 2;
+
+const getLdapConfig = () => settings.ldap || (settings.server && settings.server.ldap);
+
+const first = (value) => (Array.isArray(value) ? value[0] : value) || '';
+
+/** Looks the user up with the system account. Null if unknown, disabled or not in an allowed group. */
+const findLdapUser = (ldapConfig, username) => new Promise((resolve, reject) => {
+    const client = ldap.createClient({ url: ldapConfig.url });
+    const fail = (message) => { client.unbind(); reject(new Error(message)); };
+
+    client.on('error', (err) => {
+        console.error('[Auth] LDAP Client Error:', err);
+        reject(new Error('LDAP Connection Error: ' + err.message));
+    });
+
+    client.bind(ldapConfig.binddn, ldapConfig.bindpw, (err) => {
+        if (err) return fail('LDAP Bind Error (System Account): ' + err.message);
+
+        const baseFilter = ldapConfig.userfilter || '(objectClass=person)';
+        const filter = `(&${baseFilter}(sAMAccountName=${escapeLDAP(username)}))`;
+        const opts = { filter, scope: 'sub', attributes: ['dn', 'memberOf', 'givenName', 'sn', 'userAccountControl'] };
+
+        client.search(ldapConfig.basedn, opts, (err, searchRes) => {
+            if (err) return fail('LDAP Search Error: ' + err.message);
+
+            let entry = null;
+            searchRes.on('searchEntry', (e) => {
+                if (e.object) {
+                    entry = e.object;
+                } else {
+                    // Fallback: Parse attributes manually if entry.object is missing
+                    entry = { dn: e.objectName ? e.objectName.toString() : '' };
+                    (e.attributes || []).forEach(attr => { entry[attr.type] = attr.values; });
+                }
+            });
+
+            searchRes.on('error', (err) => fail('LDAP Search Stream Error: ' + err.message));
+
+            searchRes.on('end', (result) => {
+                client.unbind();
+                if (result.status !== 0 || !entry) {
+                    console.log(`[Auth] LDAP Search returned no user for ${username}. Status: ${result.status}`);
+                    return resolve(null);
+                }
+                if (Number(first(entry.userAccountControl)) & UF_ACCOUNTDISABLE) {
+                    console.log(`[Auth] REJECTED: Account ${username} is disabled.`);
+                    return resolve(null);
+                }
+
+                const prefix = ldapConfig.groupprefix || '';
+                const groups = [].concat(entry.memberOf || [])
+                    .map(dn => dn.match(/^CN=([^,]+)/i)?.[1])
+                    .filter(cn => cn?.startsWith(prefix))
+                    .map(cn => cn.substring(prefix.length));
+
+                const allowed = ldapConfig.allowedGroups;
+                if (Array.isArray(allowed) && allowed.length > 0 && !groups.some(g => allowed.includes(g))) {
+                    console.log(`[Auth] REJECTED: User ${username} does not belong to any allowed group.`);
+                    console.log(`[Auth]   - User has: ${groups.join(', ') || 'none'}`);
+                    console.log(`[Auth]   - Required: ${allowed.join(', ')}`);
+                    return resolve(null);
+                }
+
+                const displayName = [first(entry.givenName), first(entry.sn)].filter(Boolean).join(' ') || username;
+                resolve({ dn: entry.dn, username, groups, displayName });
+            });
+        });
+    });
+});
+
+const checkPassword = (ldapConfig, dn, password) => new Promise((resolve, reject) => {
+    const client = ldap.createClient({ url: ldapConfig.url });
+    client.on('error', (err) => {
+        console.error('[Auth] LDAP User Client Error:', err.message);
+        reject(new Error('LDAP Connection Error: ' + err.message));
+    });
+    client.bind(dn, password, (err) => {
+        if (err) console.log(`[Auth] Failed to bind with user's DN (${dn}): ${err.message}`);
+        client.unbind();
+        resolve(!err);
+    });
+});
+
+const createSession = ({ username, groups, displayName }) => ({
+    token: jwt.sign({ username, groups }, SECRET_KEY, { expiresIn: ACCESS_TOKEN_EXPIRY }),
+    user: { username, groups, displayName }
+});
 
 const login = async (username, password, isPwa = true) => {
     username = username.toLowerCase();
 
-    // 1. Mock Login
-    if (mockMode) {
-        const user = MOCK_USERS.find(u => u.username === username && u.password === password);
-        if (user) {
-            console.log(`[Auth] Mock login successful for ${username}`);
-            const token = jwt.sign({ username: user.username, groups: user.groups }, SECRET_KEY, { expiresIn: ACCESS_TOKEN_EXPIRY });
-            const result = { token, user: { username: user.username, groups: user.groups, displayName: user.displayName } };
-            if (isPwa) result.refreshToken = generateRefreshToken(user.username, user.groups);
-            return result;
+    let user = mockMode && MOCK_USERS.find(u => u.username === username && u.password === password);
+    if (!user) {
+        const ldapConfig = getLdapConfig();
+        if (!ldapConfig) {
+            console.error('[Auth] LDAP settings missing (settings.ldap)');
+            return null;
         }
+        user = await findLdapUser(ldapConfig, username);
+        if (!user || !await checkPassword(ldapConfig, user.dn, password)) return null;
     }
 
-    // 2. LDAP Auth
-    const ldapConfig = settings.ldap || (settings.server && settings.server.ldap);
-    if (!ldapConfig) {
-        console.error('[Auth] LDAP settings missing (settings.ldap)');
-        return null;
-    }
-
-    return new Promise((resolve, reject) => {
-        const client = ldap.createClient({ url: ldapConfig.url });
-
-        client.on('error', (err) => {
-            console.error('[Auth] LDAP Client Error:', err);
-            reject(new Error('LDAP Connection Error: ' + err.message));
-        });
-
-        client.bind(ldapConfig.binddn, ldapConfig.bindpw, (err) => {
-            if (err) {
-                console.error('[Auth] LDAP Bind Error:', err);
-                client.unbind();
-                return reject(new Error('LDAP Bind Error (System Account): ' + err.message));
-            }
-
-            const escapedUsername = escapeLDAP(username);
-            const baseFilter = ldapConfig.userfilter || '(objectClass=person)';
-            const filter = `(&${baseFilter}(sAMAccountName=${escapedUsername}))`;
-            const opts = { filter, scope: 'sub', attributes: ['dn', 'memberOf', 'givenName', 'sn'] };
-
-            console.log(`[Auth] Executing LDAP search in base: ${ldapConfig.basedn}`);
-            console.log(`[Auth] Filter: ${filter}`);
-
-            client.search(ldapConfig.basedn, opts, (err, searchRes) => {
-                if (err) {
-                    client.unbind();
-                    return reject(new Error('LDAP Search Error: ' + err.message));
-                }
-
-                let userEntry = null;
-
-                searchRes.on('searchEntry', (entry) => {
-                    if (entry.object) {
-                        userEntry = entry.object;
-                    } else {
-                        // Fallback: Parse attributes manually if entry.object is missing
-                        userEntry = { dn: entry.objectName ? entry.objectName.toString() : '' };
-                        if (entry.attributes) {
-                            entry.attributes.forEach(attr => {
-                                userEntry[attr.type] = attr.values;
-                            });
-                        }
-                    }
-                });
-
-                searchRes.on('end', (result) => {
-                    if (result.status !== 0 || !userEntry) {
-                        console.log(`[Auth] LDAP Search returned no user for ${username}. Status: ${result.status}`);
-                        client.unbind(); return resolve(null);
-                    }
-
-                    const userClient = ldap.createClient({ url: ldapConfig.url });
-                    userClient.on('error', (err) => {
-                        console.error('[Auth] LDAP User Client Error:', err.message);
-                        client.unbind();
-                        reject(new Error('LDAP Connection Error: ' + err.message));
-                    });
-                    userClient.bind(userEntry.dn, password, (err) => {
-                        if (err) {
-                            console.log(`[Auth] Failed to bind with user's DN (${userEntry.dn}): ${err.message}`);
-                            userClient.unbind(); client.unbind(); return resolve(null);
-                        }
-
-                        userClient.unbind(); client.unbind();
-
-                        const groups = [];
-                        const rawGroups = Array.isArray(userEntry.memberOf) ? userEntry.memberOf : [userEntry.memberOf];
-                        const prefix = ldapConfig.groupprefix || '';
-
-                        if (rawGroups) {
-                            rawGroups.forEach(groupDn => {
-                                if (!groupDn) return;
-                                const match = groupDn.match(/^CN=([^,]+)/i);
-                                if (match) {
-                                    const cn = match[1];
-                                    if (cn.startsWith(prefix)) groups.push(cn.substring(prefix.length));
-                                }
-                            });
-                        }
-
-                        let givenName = userEntry.givenName || '';
-                        let sn = userEntry.sn || '';
-                        if (Array.isArray(givenName)) givenName = givenName[0];
-                        if (Array.isArray(sn)) sn = sn[0];
-                        const displayName = [givenName, sn].filter(Boolean).join(' ') || username;
-
-                        console.log(`[Auth] User ${username} found. Raw AD Groups count: ${rawGroups ? rawGroups.length : 0}`);
-                        console.log(`[Auth] Parsed internal groups:`, groups);
-
-                        if (ldapConfig.allowedGroups && Array.isArray(ldapConfig.allowedGroups) && ldapConfig.allowedGroups.length > 0) {
-                            const hasAccess = groups.some(g => ldapConfig.allowedGroups.includes(g));
-                            if (!hasAccess) {
-                                console.log(`[Auth] REJECTED: User ${username} does not belong to any allowed group.`);
-                                console.log(`[Auth]   - User has: ${groups.join(', ') || 'none'}`);
-                                console.log(`[Auth]   - Required: ${ldapConfig.allowedGroups.join(', ')}`);
-                                return resolve(null);
-                            }
-                        }
-
-                        const token = jwt.sign({ username: username, groups: groups }, SECRET_KEY, { expiresIn: ACCESS_TOKEN_EXPIRY });
-                        const resObj = { token, user: { username, groups, displayName } };
-                        if (isPwa) resObj.refreshToken = generateRefreshToken(username, groups);
-                        resolve(resObj);
-                    });
-                });
-
-                searchRes.on('error', (err) => {
-                    client.unbind();
-                    reject(new Error('LDAP Search Stream Error: ' + err.message));
-                });
-            });
-        });
-    });
+    const session = createSession(user);
+    if (isPwa) session.refreshToken = generateRefreshToken(username);
+    return session;
 };
 
 const verifyToken = (req, res, next) => {
@@ -187,24 +157,30 @@ const verifyToken = (req, res, next) => {
     });
 };
 
-const generateRefreshToken = (username, groups) => {
-    return jwt.sign({ username, groups, type: 'refresh' }, REFRESH_SECRET_KEY, { expiresIn: REFRESH_TOKEN_EXPIRY });
+const generateRefreshToken = (username) => {
+    return jwt.sign({ username, type: 'refresh' }, REFRESH_SECRET_KEY, { expiresIn: REFRESH_TOKEN_EXPIRY });
 };
 
-const refreshAccessToken = (refreshToken) => {
+/**
+ * Groups are read again on every refresh, so that revoked permissions and disabled accounts
+ * take effect within an hour. Returns null if the token or user is no longer valid,
+ * throws if LDAP is not reachable.
+ */
+const refreshAccessToken = async (refreshToken) => {
+    let decoded;
     try {
-        const decoded = jwt.verify(refreshToken, REFRESH_SECRET_KEY);
-        if (decoded.type !== 'refresh') return null;
-
-        const newAccessToken = jwt.sign(
-            { username: decoded.username, groups: decoded.groups },
-            SECRET_KEY,
-            { expiresIn: ACCESS_TOKEN_EXPIRY }
-        );
-        return { token: newAccessToken, user: { username: decoded.username, groups: decoded.groups } };
+        decoded = jwt.verify(refreshToken, REFRESH_SECRET_KEY);
     } catch (err) {
         return null;
     }
+    if (decoded.type !== 'refresh') return null;
+
+    let user = mockMode && MOCK_USERS.find(u => u.username === decoded.username);
+    if (!user) {
+        const ldapConfig = getLdapConfig();
+        user = ldapConfig && await findLdapUser(ldapConfig, decoded.username);
+    }
+    return user ? createSession(user) : null;
 };
 
 module.exports = { login, verifyToken, refreshAccessToken };

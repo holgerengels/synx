@@ -40,7 +40,8 @@ jest.mock('ldapjs', () => {
                                     dn: 'CN=Test User,OU=Users,DC=example,DC=com',
                                     memberOf: ['CN=Lehrer,OU=Groups,DC=example,DC=com'],
                                     givenName: 'Test',
-                                    sn: 'User'
+                                    sn: 'User',
+                                    userAccountControl: process.env.MOCK_LDAP_DISABLED === 'true' ? '514' : '512'
                                 }
                             });
                         }
@@ -83,6 +84,7 @@ describe('Auth Module', () => {
         delete process.env.MOCK_LDAP_CONN_ERROR;
         delete process.env.MOCK_LDAP_BIND_ERROR;
         delete process.env.MOCK_LDAP_SEARCH_ERROR;
+        delete process.env.MOCK_LDAP_DISABLED;
         jest.clearAllMocks();
     });
 
@@ -161,16 +163,29 @@ describe('Auth Module', () => {
     });
 
     describe('refreshAccessToken()', () => {
-        it('should return new tokens for a valid refresh token', () => {
-            const refreshToken = jwt.sign({ username: 'testuser', groups: [], type: 'refresh' }, process.env.REFRESH_JWT_SECRET);
-            const result = auth.refreshAccessToken(refreshToken);
+        it('should return a new token with the current groups from LDAP', async () => {
+            const refreshToken = jwt.sign({ username: 'testuser', groups: ['Netzwerkteam'], type: 'refresh' }, process.env.REFRESH_JWT_SECRET);
+            const result = await auth.refreshAccessToken(refreshToken);
             expect(result).not.toBeNull();
             expect(result.token).toBeDefined();
             expect(result.user.username).toBe('testuser');
+            expect(jwt.verify(result.token, process.env.JWT_SECRET).groups).toEqual(['Lehrer']);
         });
 
-        it('should return null for an invalid refresh token', () => {
-            const result = auth.refreshAccessToken('invalid.token.here');
+        it('should return null for disabled accounts', async () => {
+            process.env.MOCK_LDAP_DISABLED = 'true';
+            const refreshToken = jwt.sign({ username: 'testuser', type: 'refresh' }, process.env.REFRESH_JWT_SECRET);
+            expect(await auth.refreshAccessToken(refreshToken)).toBeNull();
+        });
+
+        it('should throw if LDAP is not reachable', async () => {
+            process.env.MOCK_LDAP_CONN_ERROR = 'true';
+            const refreshToken = jwt.sign({ username: 'testuser', type: 'refresh' }, process.env.REFRESH_JWT_SECRET);
+            await expect(auth.refreshAccessToken(refreshToken)).rejects.toThrow('LDAP Connection Error');
+        });
+
+        it('should return null for an invalid refresh token', async () => {
+            const result = await auth.refreshAccessToken('invalid.token.here');
             expect(result).toBeNull();
         });
     });

@@ -141,13 +141,18 @@ async function refreshTeachers() {
 
 async function isClassSpace(roomId) {
     try {
-        const res = await fetch(
-            `${HOMESERVER_URL}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.canonical_alias`,
-            { headers: { 'Authorization': `Bearer ${AS_TOKEN}` } }
-        );
-        if (!res.ok) return false;
-        const data = await res.json();
-        return (data.canonical_alias || data.alias || '').startsWith('#class_');
+        const state = await matrixGet(`/rooms/${encodeURIComponent(roomId)}/state`);
+        const stateEvent = type => state?.find(e => e.type === type);
+        const alias = stateEvent('m.room.canonical_alias')?.content?.alias || '';
+        if (!alias.startsWith('#class_')) return false;
+
+        // Any user can claim a #class_ alias: only trust spaces created by the synx bot
+        const creator = stateEvent('m.room.create')?.sender;
+        if (creator !== BOT_MXID) {
+            console.warn(`[Appservice] Ignoring ${alias}: created by ${creator}, not by ${BOT_MXID}`);
+            return false;
+        }
+        return true;
     } catch {
         return false;
     }
@@ -342,6 +347,7 @@ async function reconcileClassSpaces() {
         let totalJoined = 0;
         for (const space of classSpaces) {
             try {
+                if (!await isClassSpace(space.room_id)) continue;
                 const childRooms = await getChildRooms(space.room_id);
                 for (const roomId of childRooms) {
                     totalJoined += await joinStudentsToRoom(space.room_id, roomId);

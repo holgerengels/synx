@@ -122,4 +122,23 @@ describe('Authorization on API routes', () => {
         'login rejects non-string credentials', async (body) => {
             expect((await request(app).post('/api/login').send(body)).status).toBe(400);
         });
+
+    it('denies access if no categories are configured', async () => {
+        const config = require('../src/config');
+        const categories = config.categories;
+        config.categories = [];
+        try {
+            expect((await get('/config/ui', studentsOnly)).status).toBe(403);
+            expect((await get('/logs', studentsOnly)).body).not.toHaveProperty('error');
+            expect(mockFind.mock.calls[0][0].task).toEqual({ $in: [] });
+        } finally {
+            config.categories = categories;
+        }
+    });
+
+    it('limits login attempts with wrong credentials', async () => {
+        const attempt = () => request(app).post('/api/login').send({ username: 'u', password: 'x' });
+        for (let i = 0; i < 20; i++) expect((await attempt()).status).toBe(401);
+        expect((await attempt()).status).toBe(429);
+    });
 });

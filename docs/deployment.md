@@ -74,7 +74,8 @@ Synx authentifiziert Benutzer gegen einen LDAP-Server (Active Directory der Paed
 ### JWT
 
 - **Access Token**: Kurzlebig, wird bei jedem API-Call im `Authorization`-Header mitgesendet
-- **Refresh Token**: Langlebig, ermöglicht Erneuerung des Access Tokens ohne erneuten Login
+- **Refresh Token**: Langlebig, ermöglicht Erneuerung des Access Tokens ohne erneuten Login. Dabei werden Kontostatus und Gruppen neu aus dem LDAP gelesen, entzogene Rechte wirken also spätestens nach einer Stunde.
+- **Fehlversuche**: Nach 20 falschen Anmeldungen je IP-Adresse ist der Login 15 Minuten gesperrt.
 - **Secrets**: `JWT_SECRET` / `REFRESH_JWT_SECRET` oder `settings.server.jwtSecret` / `refreshJwtSecret` sind Pflicht, sonst startet der Server nicht.
 
 ### Mock-Logins

@@ -59,6 +59,8 @@ axios.interceptors.response.use(
                 } catch (refreshError) {
                     isRefreshing = false;
                     onRefreshFailed();
+                    // LDAP temporarily unavailable: keep the session
+                    if (refreshError.response?.status === 503) return Promise.reject(refreshError);
                     auth.logout();
                 }
             } else {

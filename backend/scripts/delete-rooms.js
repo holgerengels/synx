@@ -3,7 +3,8 @@
  * Delete one or more Matrix rooms via Tuwunel's #admins room commands.
  * Kicks all members first, then deletes the room.
  * 
- * Usage: node backend/scripts/delete-rooms.js <roomId> [roomId2] ...
+ * Usage: node backend/scripts/delete-rooms.js [--apply] <roomId> [roomId2] ...
+ * Without --apply the rooms are only listed.
  */
 const config = require('../src/config');
 
@@ -152,9 +153,10 @@ async function deleteRoom(homeserverUrl, token, adminRoomId, userId, roomId) {
 }
 
 async function main() {
-    const roomIds = process.argv.slice(2);
+    const apply = process.argv.includes('--apply');
+    const roomIds = process.argv.slice(2).filter(a => a !== '--apply');
     if (roomIds.length === 0) {
-        console.error('Usage: node backend/scripts/delete-rooms.js <roomId> [roomId2] ...');
+        console.error('Usage: node backend/scripts/delete-rooms.js [--apply] <roomId> [roomId2] ...');
         console.error("Example: node backend/scripts/delete-rooms.js '!abc123:example.com'");
         process.exit(1);
     }
@@ -164,6 +166,12 @@ async function main() {
     const domain = new URL(homeserverUrl).hostname.replace(/^matrix\./, '');
     console.log(`Homeserver: ${homeserverUrl}`);
     console.log(`Rooms to delete: ${roomIds.length}`);
+
+    if (!apply) {
+        roomIds.forEach(roomId => console.log(`  ${roomId}`));
+        console.log('Dry run, nothing deleted. Use --apply to delete.');
+        return;
+    }
 
     const { token, userId } = await getAdminToken(matrix);
 

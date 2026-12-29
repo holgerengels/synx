@@ -168,6 +168,8 @@ class Schulkonsole extends ManagableDomain {
     }
 
     async addIdentity(identity) {
+        const initialPassword = config.schulkonsole?.initialPassword;
+        if (!initialPassword) throw new Error('schulkonsole.initialPassword fehlt in der Config, Konto wird nicht angelegt.');
         await this.authenticate();
         const normalizedClassName = (identity.clazz || '').toLowerCase().trim();
         let classId = normalizedClassName ? this.classes[normalizedClassName] : null;
@@ -181,7 +183,7 @@ class Schulkonsole extends ManagableDomain {
             userName: identity.userId, givenName: identity.firstName, surname: identity.lastName,
             schoolClass: classId.toString(),
             isInternetLocked: false, isDeactivated: false, homeDirectory: "",
-            password: config.schulkonsole?.initialPassword || "Start123!",
+            password: initialPassword,
             passwordPolicy: config.schulkonsole?.passwordPolicy || "2",
             email: identity.email || `${identity.userId}@${this.emailDomain}`
         };

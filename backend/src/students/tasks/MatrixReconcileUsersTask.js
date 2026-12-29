@@ -1,6 +1,6 @@
 const Task = require('../../tasks/Task');
 const { getDomain } = require('../../domains/registry');
-const { isDevMode } = require('../../utils/devMode');
+const { isDevMode, limitInDevMode, devModeSuffix } = require('../../utils/devMode');
 const mongoose = require('mongoose');
 
 class MatrixReconcileUsersTask extends Task {
@@ -28,6 +28,7 @@ class MatrixReconcileUsersTask extends Task {
         let errorCount = 0;
         const errors = [];
         const deletedUserIds = [];
+        const missing = [];
 
         // Concurrency chunking
         const chunkSize = 15;
@@ -46,9 +47,7 @@ class MatrixReconcileUsersTask extends Task {
                     
                     if (res.status === 200) {
                         // status 200 means username is available -> user DOES NOT exist on Matrix server!
-                        await MatrixModel.deleteOne({ _id: doc._id });
-                        deletedCount++;
-                        deletedUserIds.push(username);
+                        missing.push({ _id: doc._id, username });
                     } else if (res.status === 400) {
                         // status 400 (M_USER_IN_USE) means user exists on Matrix server
                         validCount++;
@@ -68,6 +67,13 @@ class MatrixReconcileUsersTask extends Task {
             await new Promise(resolve => setTimeout(resolve, 50));
         }
 
+        const { items: toDelete, limited } = limitInDevMode(missing);
+        for (const { _id, username } of toDelete) {
+            await MatrixModel.deleteOne({ _id });
+            deletedCount++;
+            deletedUserIds.push(username);
+        }
+
         return {
             success: errorCount === 0,
             details: {
@@ -77,7 +83,8 @@ class MatrixReconcileUsersTask extends Task {
                 deletedUsers: deletedUserIds,
                 errors: errors
             },
-            devMode
+            devMode,
+            limited
         };
     }
 
@@ -103,7 +110,7 @@ class MatrixReconcileUsersTask extends Task {
             summaryParts.push(`<span style="color: #EF4444">Fehler: ${details.errors.length}</span>`);
         }
 
-        return `<div>${summaryParts.join(', ')}</div>`;
+        return `<div>${summaryParts.join(', ')}${devModeSuffix(report.limited)}</div>`;
     }
 }
 

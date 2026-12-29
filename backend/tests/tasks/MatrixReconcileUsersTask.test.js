@@ -83,4 +83,16 @@ describe('MatrixReconcileUsersTask', () => {
         expect(mockMatrixModel.deleteOne).toHaveBeenCalledTimes(1);
         expect(mockMatrixModel.deleteOne).toHaveBeenCalledWith({ _id: 'user2' });
     });
+
+    it('deletes at most one user in devMode', async () => {
+        config.settings.devMode = true;
+        registerDomain({ domainName: 'matrix', homeserverUrl: 'https://matrix.test' });
+        mockFetch.mockResolvedValue({ status: 200, text: async () => '{"available":true}' });
+
+        const report = await new MatrixReconcileUsersTask().execute();
+
+        expect(report.details.checked).toBe(2);
+        expect(report.limited).toBe(true);
+        expect(mockMatrixModel.deleteOne).toHaveBeenCalledTimes(1);
+    });
 });

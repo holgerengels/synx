@@ -2,8 +2,7 @@
  * Central access control: maps domains, diffs, tasks and logs to categories
  * and checks them against the category's access rules (config.categories[].access).
  *
- * If no categories are configured at all, there is nothing to check against
- * and every authenticated user has access.
+ * Without configured categories nobody has access, except in mock mode (MOCK_DOMAINS=true).
  */
 const config = require('../config');
 
@@ -24,12 +23,14 @@ function accessibleCategories(user) {
 }
 
 function userHasAnyCategoryAccess(user) {
-    return (config.categories || []).length === 0 || accessibleCategories(user).length > 0;
+    return isUnrestricted(user) || accessibleCategories(user).length > 0;
 }
 
 // True if there is no category the user is locked out of
 function isUnrestricted(user) {
-    return accessibleCategories(user).length === (config.categories || []).length;
+    const count = (config.categories || []).length;
+    if (count === 0) return process.env.MOCK_DOMAINS === 'true';
+    return accessibleCategories(user).length === count;
 }
 
 function canAccessCategory(user, categoryName) {

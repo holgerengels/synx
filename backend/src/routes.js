@@ -1,4 +1,5 @@
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 const router = express.Router();
 const { getDomain, getAllDomains } = require('./domains/registry');
 const DiffTask = require('./tasks/DiffTask');
@@ -17,7 +18,16 @@ router.get('/health', (req, res) => res.json({ status: 'ok' }));
 // Auth APIs
 // ------------------------
 
-router.post('/login', async (req, res) => {
+// Slows down password guessing: only wrong credentials count
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (req, res) => res.statusCode !== 401,
+    message: { error: 'Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.' }
+});
+
+router.post('/login', loginLimiter, async (req, res) => {
     try {
         const { username, password } = req.body;
         if (!username || !password) return res.status(400).json({ error: 'Missing credentials' });
@@ -41,11 +51,17 @@ router.post('/login', async (req, res) => {
     }
 });
 
-router.post('/refresh', (req, res) => {
+router.post('/refresh', async (req, res) => {
     const { refreshToken } = req.body;
     if (!refreshToken) return res.status(400).json({ error: 'No refresh token' });
 
-    const result = refreshAccessToken(refreshToken);
+    let result;
+    try {
+        result = await refreshAccessToken(refreshToken);
+    } catch (e) {
+        console.error('[Auth Route] Refresh Error:', e.message);
+        return res.status(503).json({ error: 'Anmeldedienst nicht erreichbar' });
+    }
     if (!result) return res.status(401).json({ error: 'Refresh token invalid or expired' });
 
     if (!userHasAnyCategoryAccess(result.user)) {
@@ -62,11 +78,10 @@ router.post('/refresh', (req, res) => {
 // Expose configuration for frontend dynamic rendering (filtered by user access)
 router.get('/config/ui', verifyToken, (req, res) => {
     const { isDevMode } = require('./utils/devMode');
-    const allCategories = config.categories || [];
 
     // Filter categories by user access
     const accessibleCategories = access.accessibleCategories(req.user);
-    if (allCategories.length > 0 && accessibleCategories.length === 0) {
+    if (!userHasAnyCategoryAccess(req.user)) {
         return res.status(403).json({ error: 'Zugriff verweigert: Ihr Account besitzt keine Berechtigungen.' });
     }
 
