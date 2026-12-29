@@ -2,6 +2,7 @@ const axios = require('axios');
 const https = require('https');
 const Identity = require('../../domains/Identity');
 const config = require('../../config');
+const { tlsOptions } = require('../../utils/tls');
 const ManagableDomain = require('../../domains/ManagableDomain');
 const { formatSchulkonsoleError } = require('./schulkonsoleErrorUtils');
 
@@ -29,7 +30,7 @@ class Schulkonsole extends ManagableDomain {
         this.emailDomain = c.emailDomain || process.env.SCHULKONSOLE_EMAIL_DOMAIN || 'musterschule.schule.paedml';
 
         this.axiosInstance = axios.create({
-            httpsAgent: new https.Agent({ rejectUnauthorized: false })
+            httpsAgent: new https.Agent(tlsOptions(c, 'schulkonsole'))
         });
 
         this.axiosInstance.interceptors.response.use(

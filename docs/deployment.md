@@ -99,9 +99,16 @@ Synx muss netzwerktechnisch folgende Systeme erreichen können:
 | XWiki | HTTPS | Externes System (ZSL) |
 | Nextcloud | SSH | Eigener Server |
 
-### TLS/SSL
+### TLS und SSH
 
-Für interne Server mit selbstsignierten Zertifikaten wird ein TrustStore konfiguriert (`ldap.trustStore`, `schulkonsole.trustStore`).
+| Config | Inhalt |
+|:---|:---|
+| `paedml.caFile`, `schulkonsole.caFile` | CA-Zertifikat(e) der PaedML als PEM, z. B. `/config/paedml-ca.pem` |
+| `nextcloud.hostFingerprint` | Hostkey des Nextcloud-Servers, z. B. `SHA256:…` |
+
+Fehlt ein Wert, verbindet sich Synx ungeprüft und schreibt eine Warnung ins Log. Beim Hostkey enthält sie den gemeldeten Fingerprint. Diesen vor dem Eintragen auf dem Server gegenprüfen: `for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done`.
+
+In `caFile` gehört die ausstellende CA, nicht das Serverzertifikat, denn das der Schulkonsole hat nur eine kurze Laufzeit. Die konfigurierte URL muss einen Namen verwenden, der im Zertifikat steht.
 
 ### Docker Networking
 

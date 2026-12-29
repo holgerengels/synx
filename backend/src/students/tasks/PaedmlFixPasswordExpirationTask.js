@@ -2,6 +2,7 @@ const ldap = require('ldapjs');
 const Task = require('../../tasks/Task');
 const config = require('../../config');
 const devModeUtils = require('../../utils/devMode');
+const { tlsOptions } = require('../../utils/tls');
 
 const UF_DONT_EXPIRE_PASSWD = 0x10000; // 65536
 
@@ -147,7 +148,7 @@ class PaedmlFixPasswordExpirationTask extends Task {
         return new Promise((resolve, reject) => {
             const client = ldap.createClient({
                 url: ldapConfig.url,
-                tlsOptions: { rejectUnauthorized: false }
+                tlsOptions: tlsOptions(ldapConfig, 'paedml')
             });
 
             client.on('error', (err) => {
@@ -251,7 +252,7 @@ class PaedmlFixPasswordExpirationTask extends Task {
         return new Promise((resolve, reject) => {
             const client = ldap.createClient({
                 url: ldapConfig.url,
-                tlsOptions: { rejectUnauthorized: false }
+                tlsOptions: tlsOptions(ldapConfig, 'paedml')
             });
 
             client.on('error', (err) => {

@@ -2,6 +2,7 @@ const axios = require('axios');
 const https = require('https');
 const Identity = require('../../domains/Identity');
 const config = require('../../config');
+const { tlsOptions } = require('../../utils/tls');
 const Domain = require('../../domains/Domain');
 
 class SchulkonsoleTeacher extends Domain {
@@ -26,7 +27,7 @@ class SchulkonsoleTeacher extends Domain {
         }
 
         this.axiosInstance = axios.create({
-            httpsAgent: new https.Agent({ rejectUnauthorized: false })
+            httpsAgent: new https.Agent(tlsOptions(c, 'schulkonsole'))
         });
 
         this.axiosInstance.interceptors.response.use(

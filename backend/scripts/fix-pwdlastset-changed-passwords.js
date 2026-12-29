@@ -24,6 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const ldap = require('ldapjs');
+const { tlsOptions } = require('../src/utils/tls');
 
 const UF_DONT_EXPIRE_PASSWD = 0x10000;
 
@@ -91,7 +92,7 @@ function readAllStudents(ldapConfig) {
     return new Promise((resolve, reject) => {
         const client = ldap.createClient({
             url: ldapConfig.url,
-            tlsOptions: { rejectUnauthorized: false }
+            tlsOptions: tlsOptions(ldapConfig, 'paedml')
         });
 
         client.on('error', (err) => {
@@ -179,11 +180,11 @@ function readAllStudents(ldapConfig) {
  * - Wenn das Kennwort geändert wurde (Initialpasswort falsch):
  *   AD liefert data 52e (STATUS_LOGON_FAILURE / invalid credentials)
  */
-function testPasswordStatus(url, userIdentifier, password) {
+function testPasswordStatus(ldapConfig, userIdentifier, password) {
     return new Promise((resolve) => {
         const client = ldap.createClient({
-            url,
-            tlsOptions: { rejectUnauthorized: false },
+            url: ldapConfig.url,
+            tlsOptions: tlsOptions(ldapConfig, 'paedml'),
             timeout: 5000,
             connectTimeout: 5000
         });
@@ -239,7 +240,7 @@ function updateLdapAccount(ldapConfig, dn, changes) {
     return new Promise((resolve, reject) => {
         const client = ldap.createClient({
             url: ldapConfig.url,
-            tlsOptions: { rejectUnauthorized: false }
+            tlsOptions: tlsOptions(ldapConfig, 'paedml')
         });
 
         client.on('error', (err) => {
@@ -390,7 +391,7 @@ async function main() {
 
         process.stdout.write(`  [${i + 1}/${zeroAccounts.length}] ${accountName.padEnd(20)} ... `);
 
-        const checkResult = await testPasswordStatus(ldapConfig.url, bindTarget, initialPassword);
+        const checkResult = await testPasswordStatus(ldapConfig, bindTarget, initialPassword);
 
         if (checkResult.status === 'has_initial') {
             console.log(`🟡 Initialpasswort (${checkResult.detail}) -> BLEIBT auf pwdLastSet=0`);

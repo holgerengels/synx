@@ -1,6 +1,8 @@
 const { NodeSSH } = require('node-ssh');
 const fs = require('fs');
+const crypto = require('crypto');
 const config = require('../../config');
+const configPath = require('../../utils/configPath');
 const Domain = require('../../domains/Domain');
 const Identity = require('../../domains/Identity');
 
@@ -12,22 +14,31 @@ class NextcloudService extends Domain {
         this.config = config.nextcloud || {};
     }
 
+    /** Compares the server's host key with the configured fingerprint (format as printed by ssh-keygen -l). */
+    _verifyHostKey(key) {
+        const actual = 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+        const expected = this.config.hostFingerprint;
+        if (!expected) {
+            console.warn(`[Nextcloud SSH] Hostkey wird NICHT geprüft, "nextcloud.hostFingerprint" fehlt in der Config. Server meldet ${actual}`);
+            return true;
+        }
+        if (actual !== expected) console.error(`[Nextcloud SSH] Hostkey stimmt nicht: erwartet ${expected}, Server meldet ${actual}`);
+        return actual === expected;
+    }
+
     async _connect(ssh) {
         const connectOptions = {
             host: this.config.host,
             port: this.config.port || 22,
-            username: this.config.user
+            username: this.config.user,
+            hostVerifier: (key) => this._verifyHostKey(key)
         };
         
         let hasAuth = false;
 
         let keyContent = null;
         if (this.config.key) {
-            let keyPath = this.config.key;
-            if (keyPath.startsWith('/config/') && !fs.existsSync('/config')) {
-                const path = require('path');
-                keyPath = path.join(__dirname, '../../../../config', keyPath.substring(8));
-            }
+            const keyPath = configPath(this.config.key);
 
             if (fs.existsSync(keyPath)) {
                 keyContent = fs.readFileSync(keyPath, 'utf8');
