@@ -65,6 +65,21 @@ runTask(taskName, trigger, params)
 └── 6. hookRunner: Post-Task-Hooks ausführen
 ```
 
+`task.execute(params, { savePlan })`: Schreibende Tasks können ihren Plan vor dem ersten Schreibzugriff im Log ablegen. `SyncTask` tut das immer. Lässt sich der Plan nicht speichern, wird nichts geändert.
+
+## Löschschutz
+
+`SyncTask` ändert **nichts** und bricht mit Status ERROR ab, wenn
+
+- die Quelle leer ist, oder
+- auf einmal mehr als `settings.maxRemovalPercent` (Standard 10) Prozent der Zielkonten in der Quelle fehlen (und mehr als 10 Konten).
+
+Einzelne fehlende Konten werden zunächst nur vorgemerkt (Collection `pendingremovals`) und erst gelöscht, wenn sie `settings.removalGraceDays` (Standard 7) Tage durchgehend fehlen. Taucht ein Konto wieder auf, entfällt die Vormerkung.
+
+> **Schuljahreswechsel**: Fehlen planmäßig viele Konten, `settings.maxRemovalPercent` in `config.json` vorübergehend anheben, die App neu starten, einmal synchronisieren und den Wert wieder entfernen.
+
+Das Log enthält alte und neue Werte aller Änderungen, aber nur die Felder, die synx liest. Passwörter und Dateien gelöschter Konten lassen sich daraus nicht wiederherstellen.
+
 ## DevMode-Sicherung
 
 > **Kritisch**: Wenn `devMode: true` aktiv ist (Standard in Nicht-Produktionsumgebungen), werden alle schreibenden Operationen in `SyncTask` auf maximal **einen Datensatz** begrenzt.

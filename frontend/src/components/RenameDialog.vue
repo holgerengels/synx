@@ -139,10 +139,10 @@
           <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
             <div style="min-width: 105px; font-weight: 600; color: var(--wa-color-danger-700);">Schulkonsole:</div>
             <div style="line-height: 1.4;">
-              User wird gelöscht und neu angelegt:
+              User wird neu angelegt, der alte Account nach der Karenzzeit gelöscht:
               <ul style="margin: 0.25rem 0 0 1rem; padding: 0; color: var(--wa-color-danger-800);">
                 <li><strong>Neues Passwort erforderlich</strong>.</li>
-                <li><strong>Dateien auf dem H-Laufwerk gehen verloren</strong> (vorher manuell sichern!).</li>
+                <li><strong>Dateien auf dem H-Laufwerk ziehen nicht mit um</strong> (vor der Löschung manuell kopieren!).</li>
               </ul>
             </div>
           </div>

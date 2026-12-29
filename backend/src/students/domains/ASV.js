@@ -78,6 +78,10 @@ class ASV extends Domain {
                 }
             });
 
+            if (Object.keys(classes).length === 0) {
+                throw new Error(`Keine Klassen für das Schuljahr ${this.schuljahr} gefunden`);
+            }
+
             // Get genders map
             const genderRes = await client.query(`
                 select w.id, w.kurzform from asv.svp_wl_wert w
@@ -119,6 +123,8 @@ class ASV extends Domain {
                     ));
                 }
             }
+            const skipped = studentRes.rows.length - identities.length;
+            if (skipped > 0) console.warn(`[ASV] ${skipped} von ${studentRes.rows.length} Schüler:innen ohne passende Klasse übersprungen`);
             return identities;
         } catch(e) {
             console.error('ASV query failed', e);

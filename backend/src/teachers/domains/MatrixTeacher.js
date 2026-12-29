@@ -25,7 +25,8 @@ class MatrixTeacher extends MatrixDomain {
                 }
             }
         } catch (e) {
-            console.warn(`[Matrix Teacher Domain] Could not load teacher logins from Schulkonsole for mapping: ${e.message}`);
+            // Without the mapping, all accounts would seem to be missing in Matrix
+            throw new Error(`Matrix Teacher: Lehrer-Logins aus der Schulkonsole nicht lesbar: ${e.message}`);
         }
     }
 

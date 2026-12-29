@@ -87,6 +87,15 @@ Globale Einstellungen, die das Laufzeitverhalten steuern:
 }
 ```
 
+### Löschschutz
+
+| Feld | Standard | Beschreibung |
+|:---|:---|:---|
+| `settings.maxRemovalPercent` | `10` | Fehlen auf einmal mehr Prozent der Zielkonten, bricht der Sync ab |
+| `settings.removalGraceDays` | `7` | Tage, die ein Konto in der Quelle fehlen muss, bevor es gelöscht wird |
+
+Details: [Tasks](tasks.md#löschschutz)
+
 ### Kategorien
 
 | Feld | Typ | Beschreibung |

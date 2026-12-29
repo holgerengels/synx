@@ -17,6 +17,7 @@ class Task {
                 if (Array.isArray(val) && val.length > 0) {
                     let color = 'var(--wa-color-neutral-800)';
                     let label = key.charAt(0).toUpperCase() + key.slice(1);
+                    if (key === 'pendingRemovals') label = 'Zur Löschung vorgemerkt';
                     if (key === 'added') color = 'var(--wa-color-success-600)';
                     else if (key === 'changed' || key === 'updated') color = 'var(--wa-color-warning-600)';
                     else if (key === 'removed' || key === 'deleted') color = 'var(--wa-color-danger-600)';

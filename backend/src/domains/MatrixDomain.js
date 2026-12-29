@@ -312,25 +312,27 @@ class MatrixDomain extends ManagableDomain {
     async removeIdentity(identity) {
         const username = identity.login || identity.userId;
 
-        // Try to deactivate on Matrix server, ignoring failures
-        try {
-            const token = await this.ensureAdminToken();
-            const domain = this.homeserverDomainName;
-            const mxid = `@${username}:${domain}`;
-            const deactivateUrl = `${this.homeserverUrl}/_synapse/admin/v1/deactivate/${encodeURIComponent(mxid)}`;
-            
-            await fetch(deactivateUrl, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    erase: true
-                })
-            });
-        } catch (e) {
-            // Ignore
+        const token = await this.ensureAdminToken();
+        const mxid = `@${username}:${this.homeserverDomainName}`;
+        const deactivateUrl = `${this.homeserverUrl}/_synapse/admin/v1/deactivate/${encodeURIComponent(mxid)}`;
+
+        const res = await fetch(deactivateUrl, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                erase: true
+            })
+        });
+
+        // Keep the local entry if the account is still active, otherwise it would be forgotten
+        if (!res.ok) {
+            const text = await res.text();
+            if (!text.includes('M_NOT_FOUND')) {
+                throw new Error(`Matrix-Konto ${mxid} konnte nicht deaktiviert werden (${res.status}): ${text}`);
+            }
         }
 
         // Delete from MongoDB

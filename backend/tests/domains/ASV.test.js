@@ -12,6 +12,17 @@ jest.mock('../../src/config', () => ({
 
 const asv = require('../../src/students/domains/ASV');
 
+describe('ASV Domain - readIdentities', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    test('fails if no classes are found, instead of returning an empty list', async () => {
+        const client = { query: jest.fn().mockResolvedValue({ rows: [] }), release: jest.fn() };
+        jest.spyOn(asv.pool, 'connect').mockResolvedValue(client);
+        await expect(asv.readIdentities()).rejects.toThrow('Keine Klassen für das Schuljahr 2026/27');
+        expect(client.release).toHaveBeenCalled();
+    });
+});
+
 describe('ASV Domain - renameIdentity', () => {
     let mockClient;
 

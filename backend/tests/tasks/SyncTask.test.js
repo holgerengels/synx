@@ -3,13 +3,16 @@ const { createMockDomains } = require('../helpers/mockSetup');
 
 // Mock config to disable devMode so full syncs work in tests
 jest.mock('../../src/config', () => ({
-    settings: { devMode: false }
+    settings: { devMode: false, removalGraceDays: 0 }
 }));
+
+jest.mock('../../src/models/PendingRemoval', () => require('../helpers/fakePendingRemoval'));
 
 describe('SyncTask', () => {
     let mocks;
 
     beforeEach(() => {
+        require('../helpers/fakePendingRemoval').reset();
         mocks = createMockDomains();
         // Start with empty target
         mocks.dummy.data = [];

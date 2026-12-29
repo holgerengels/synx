@@ -61,6 +61,8 @@ jest.mock('../src/domains/registry', () => ({
     clearRegistry: jest.fn()
 }));
 
+jest.mock('../src/models/PendingRemoval', () => ({}));
+
 // Mock mongoose to prevent real DB connection
 jest.mock('mongoose', () => ({
     connect: jest.fn().mockResolvedValue(null),

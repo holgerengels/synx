@@ -4,13 +4,16 @@ const { createMockDomains } = require('../helpers/mockSetup');
 
 // Disable devMode so full syncs work
 jest.mock('../../src/config', () => ({
-    settings: { devMode: false }
+    settings: { devMode: false, removalGraceDays: 0 }
 }));
+
+jest.mock('../../src/models/PendingRemoval', () => require('../helpers/fakePendingRemoval'));
 
 describe('Diff → Sync Workflow (Mock Domains)', () => {
     let mocks;
 
     beforeEach(() => {
+        require('../helpers/fakePendingRemoval').reset();
         mocks = createMockDomains();
     });
 

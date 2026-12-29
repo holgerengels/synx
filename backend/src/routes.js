@@ -355,7 +355,7 @@ router.post('/diff/:source/:target', verifyToken, async (req, res) => {
     }
 });
 
-// Execute Sync — uses centralized logger for consistent log entries
+// Execute Sync — delegates to centralized taskRunner for consistent logging
 router.post('/sync/:source/:target', verifyToken, async (req, res) => {
     try {
         const { source, target } = req.params;
@@ -366,16 +366,10 @@ router.post('/sync/:source/:target', verifyToken, async (req, res) => {
         const registry = require('./tasks/index');
         const taskName = `${source}-${target}-sync`;
         const task = registry[taskName] || new SyncTask(source, target);
-        const logger = require('./utils/logger');
+        const { runTask } = require('./utils/taskRunner');
+        const report = await runTask(task, 'MANUAL', { forceRefresh: req.query.refresh === 'true' });
 
-        const logId = await logger.startTask(task.name, 'MANUAL');
-        const report = await task.execute({ forceRefresh: req.query.refresh === 'true' });
-        const htmlSnippet = task.format(report);
-
-        const status = report.details?.errors?.length ? 'ERROR' : 'SUCCESS';
-        await logger.endTask(logId, status, htmlSnippet, report.details || report);
-
-        res.json({ status: 'success', details: report.details, devMode: report.devMode, html: htmlSnippet });
+        res.json({ status: 'success', details: report.details, devMode: report.devMode, html: task.format(report) });
     } catch (e) {
         console.error(`[Route] POST /sync/${req.params.source}/${req.params.target} failed:`, e.message);
         res.status(500).json({ error: e.message });

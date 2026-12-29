@@ -197,3 +197,28 @@ describe('Matrix Domains (Students & Teachers)', () => {
         expect(deactivateCall[0]).toContain(encodeURIComponent('@jane.smith:matrix.valckenburgschule.de'));
     });
 });
+
+describe('Matrix error handling', () => {
+    const { Matrix, MatrixTeacher } = { Matrix: require('../../src/students/domains/Matrix'), MatrixTeacher: require('../../src/teachers/domains/MatrixTeacher') };
+
+    it('keeps the local entry if the account could not be deactivated', async () => {
+        jest.spyOn(Matrix, 'ensureAdminToken').mockResolvedValue('t');
+        const deleteOne = jest.spyOn(require('mongoose').models.MatrixIdentity || require('mongoose').model('MatrixIdentity'), 'deleteOne').mockResolvedValue({});
+        const before = global.fetch;
+        try {
+            deleteOne.mockClear();
+            global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, text: async () => 'M_UNKNOWN' });
+            await expect(Matrix.removeIdentity({ userId: 'x' })).rejects.toThrow('nicht deaktiviert');
+            expect(deleteOne).not.toHaveBeenCalled();
+            global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404, text: async () => '{"errcode":"M_NOT_FOUND"}' });
+            await Matrix.removeIdentity({ userId: 'x' });
+            expect(deleteOne).toHaveBeenCalled();
+        } finally { global.fetch = before; jest.restoreAllMocks(); }
+    });
+
+    it('fails if the teacher mapping cannot be loaded', async () => {
+        const { registerDomain } = require('../../src/domains/registry');
+        registerDomain({ domainName: 'schulkonsole-teacher', getIdentities: async () => { throw new Error('offline'); } });
+        await expect(MatrixTeacher.readIdentities()).rejects.toThrow('offline');
+    });
+});

@@ -37,7 +37,7 @@ class RenameUserIdTask extends Task {
 
         const warnings = [
             'WebUntis: Wird bei der nächsten Stammdatenübertragung automatisch synchronisiert (WEBUNTIS_ID).',
-            'Schulkonsole: User wird gelöscht und neu angelegt -> Neues Passwort erforderlich, Dateien auf dem H-Laufwerk gehen verloren.',
+            'Schulkonsole: User wird neu angelegt -> Neues Passwort erforderlich. Der alte Account wird erst nach der Karenzzeit gelöscht, bis dahin Dateien vom H-Laufwerk kopieren.',
             'Nextcloud: Sieht einen neuen User und den alten nicht mehr im LDAP -> Dateien können manuell kopiert werden.',
             'Moodle: Sieht ebenfalls einen neuen User und den alten nicht mehr im LDAP.'
         ];
@@ -98,7 +98,7 @@ class RenameUserIdTask extends Task {
         html += `<li><span style="color:var(--wa-color-success-600)">✅ ASV:</span> Erfolgreich umbenannt</li>`;
         html += `<li><span style="color:var(--wa-color-success-600)">✅ Untis:</span> Erfolgreich umbenannt</li>`;
         html += `<li><span style="color:var(--wa-color-neutral-600)">ℹ️ WebUntis:</span> Nächste Stammdatenübertragung (automatisch)</li>`;
-        html += `<li><span style="color:var(--wa-color-danger-600)">⚠️ Schulkonsole:</span> User wird neu angelegt (Neues Passwort nötig, H-Laufwerk geht verloren!)</li>`;
+        html += `<li><span style="color:var(--wa-color-danger-600)">⚠️ Schulkonsole:</span> User wird neu angelegt (Neues Passwort nötig, H-Laufwerk vor der verzögerten Löschung des alten Accounts kopieren!)</li>`;
         html += `<li><span style="color:var(--wa-color-warning-600)">⚠️ Nextcloud:</span> Neuer LDAP-User (Dateien manuell kopieren)</li>`;
         html += `<li><span style="color:var(--wa-color-warning-600)">⚠️ Moodle:</span> Neuer LDAP-User (alter Account verwaist)</li>`;
         html += `</ul>`;

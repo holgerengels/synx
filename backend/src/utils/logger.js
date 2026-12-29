@@ -26,6 +26,17 @@ class Logger {
     }
 
     /**
+     * Stores the planned changes of a running task. Throws if they cannot be saved,
+     * because nothing may be written to a target without a record.
+     */
+    async savePlan(id, plan) {
+        const result = id && await Log.updateOne({ _id: id }, { $set: { details: { planned: plan } } });
+        if (!result?.matchedCount) {
+            throw new Error('Protokoll konnte nicht gespeichert werden, es wurde nichts geändert.');
+        }
+    }
+
+    /**
      * Mark a log entry as complete with changes and final status.
      */
     async endTask(id, status, summaryHtml = '', details = null) {

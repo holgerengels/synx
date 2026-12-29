@@ -37,8 +37,9 @@ const mockDomain = () => ({
 });
 jest.mock('../src/domains/registry', () => ({ getDomain: jest.fn(), registerDomain: jest.fn() }));
 
-const mockRunTask = jest.fn().mockResolvedValue({ success: true });
+const mockRunTask = jest.fn().mockResolvedValue({ success: true, details: {} });
 jest.mock('../src/utils/taskRunner', () => ({ runTask: mockRunTask }));
+jest.mock('../src/models/PendingRemoval', () => ({}));
 
 const mockExecute = jest.fn().mockResolvedValue({ details: {} });
 jest.mock('../src/tasks', () => ({
@@ -46,7 +47,6 @@ jest.mock('../src/tasks', () => ({
     'asv-untis-sync': { name: 'asv-untis-sync', execute: mockExecute, format: () => '' },
     'undeclared-task': {}
 }));
-jest.mock('../src/utils/logger', () => ({ startTask: jest.fn(), endTask: jest.fn() }));
 
 const mockFind = jest.fn(() => ({ sort: () => ({ skip: () => ({ limit: async () => [] }) }) }));
 jest.mock('../src/models/Log', () => ({
@@ -97,6 +97,7 @@ describe('Authorization on API routes', () => {
         expect((await post(`/${kind}/asv-teacher/untis`, everything)).status).toBe(404);
         expect((await post(`/${kind}/untis/asv`, everything)).status).toBe(404);
         expect(mockExecute).not.toHaveBeenCalled();
+        expect(mockRunTask).not.toHaveBeenCalled();
         expect((await post(`/${kind}/asv/untis`, studentsOnly)).status).toBe(200);
     });
 
