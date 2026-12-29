@@ -23,7 +23,8 @@ class NextcloudRemnantsPurgeTask extends Task {
                 success: true,
                 devMode,
                 details: {
-                    removed: uidsToProcess.map(uid => ({ id: uid, old: { uid } })),
+                    removed: result.details.filter(d => !d.error).map(d => ({ id: d.uid, old: { uid: d.uid } })),
+                    errors: result.details.filter(d => d.error).map(d => ({ id: String(d.uid), message: d.error })),
                     purgedCount: result.purged
                 }
             };

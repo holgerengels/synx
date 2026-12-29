@@ -76,7 +76,11 @@ for (const file of categoryFiles) {
     const categoryData = loadJson(path.join(configDir, file));
     if (categoryData.domains) config.domains.push(...categoryData.domains);
     if (categoryData.diffs) config.diffs.push(...categoryData.diffs);
-    if (categoryData.tasks) config.tasks.push(...categoryData.tasks);
+    if (categoryData.tasks) {
+        // Tasks belong to the category of their file (needed for access control)
+        const category = categoryData.domains?.[0]?.category;
+        config.tasks.push(...categoryData.tasks.map(t => ({ category, ...t })));
+    }
     console.log(`[Config] Loaded category: ${file}`);
 }
 

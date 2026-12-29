@@ -89,6 +89,11 @@ Synx authentifiziert Benutzer gegen einen LDAP-Server (Active Directory der Paed
 
 - **Access Token**: Kurzlebig, wird bei jedem API-Call im `Authorization`-Header mitgesendet
 - **Refresh Token**: Langlebig, ermöglicht Erneuerung des Access Tokens ohne erneuten Login
+- **Secrets**: `JWT_SECRET` / `REFRESH_JWT_SECRET` oder `settings.server.jwtSecret` / `refreshJwtSecret` sind Pflicht, sonst startet der Server nicht.
+
+### Mock-Logins
+
+Nur mit `MOCK_DOMAINS=true` (`npm run dev:mock`) verfügbar, unabhängig vom `devMode`.
 
 ## Netzwerk
 

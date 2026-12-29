@@ -14,7 +14,7 @@ class NextcloudRemnantsListTask extends Task {
             const remnants = [];
             if (rawRemnants && rawRemnants.length > 0) {
                 for (const rem of rawRemnants) {
-                    const uid = rem.ocName || rem.account || rem.uid || (typeof rem === 'string' ? rem : 'Unbekannt');
+                    const uid = nextcloud.remnantUid(rem) || 'Unbekannt';
                     const name = rem.displayName || rem.displayname || rem.name || '';
                     remnants.push({ uid, name, selected: false });
                 }

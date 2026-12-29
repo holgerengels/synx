@@ -4,6 +4,8 @@ const config = require('../../config');
 const Domain = require('../../domains/Domain');
 const Identity = require('../../domains/Identity');
 
+const shellQuote = (str) => `'${str.replace(/'/g, "'\\''")}'`;
+
 class NextcloudService extends Domain {
     constructor() {
         super('nextcloud');
@@ -66,12 +68,10 @@ class NextcloudService extends Domain {
 
     async _execOcc(ssh, occCommand) {
         const sudoPassword = this.config.password || this.config.passphrase || '';
-        const safePassword = sudoPassword.replace(/'/g, "'\\''");
-        const command = `echo '${safePassword}' | sudo -S -u www-data php /var/www/nextcloud/occ ${occCommand}`;
-        
+        const command = `sudo -S -u www-data php /var/www/nextcloud/occ ${occCommand}`;
 
-        
-        const result = await ssh.execCommand(command);
+        // Pass the password via stdin, so that it doesn't show up in the remote process list
+        const result = await ssh.execCommand(command, { stdin: sudoPassword + '\n' });
 
         // Bereinige den typischen sudo-S-Prompt aus stderr
         if (result.stderr) {
@@ -164,6 +164,9 @@ class NextcloudService extends Domain {
             throw new Error("Sicherheitsrichtlinie blockiert blinde Bereinigung. Es muss eine UID-Liste übergeben werden.");
         }
         
+        // Only accounts that Nextcloud itself currently reports as remnants may be deleted
+        const remnantUids = new Set((await this.getRemnants()).map(r => this.remnantUid(r)));
+
         const ssh = new NodeSSH();
         try {
             await this._connect(ssh);
@@ -172,16 +175,16 @@ class NextcloudService extends Domain {
             let details = [];
 
             for (const uid of targetUids) {
-                if (uid && typeof uid === 'string') {
+                if (!remnantUids.has(uid)) {
+                    details.push({ uid, error: 'Kein Remnant' });
+                } else {
                     try {
-                        const result = await this._execOcc(ssh, `user:delete ${uid}`);
+                        const result = await this._execOcc(ssh, `user:delete ${shellQuote(uid)}`);
                         details.push({ uid, stdout: result.stdout, stderr: result.stderr });
                         purged++;
                     } catch (cmdErr) {
                         details.push({ uid, error: cmdErr.message });
                     }
-                } else {
-                    details.push({ error: 'Invalid uid structure', remnant: uid });
                 }
             }
 
@@ -189,6 +192,11 @@ class NextcloudService extends Domain {
         } finally {
             ssh.dispose();
         }
+    }
+
+    /** Extracts the uid from a remnant entry, whose structure depends on the Nextcloud version. */
+    remnantUid(remnant) {
+        return remnant.ocName || remnant.account || remnant.uid || (typeof remnant === 'string' ? remnant : null);
     }
 
     async getRemnants() {

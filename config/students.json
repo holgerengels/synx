@@ -259,12 +259,6 @@
       "schedule": "8 7-18 * * *"
     },
     {
-      "name": "matrix-moodle-courses",
-      "titel": "Matrix Moodle-Kursräume",
-      "description": "Synchronisiert Moodle-Kurse als Matrix-Räume. Kategorien werden als verschachtelte Spaces abgebildet, Kursteilnehmer werden als Mitglieder synchronisiert.",
-      "class": "MatrixMoodleCoursesTask"
-    },
-    {
       "name": "matrix-reconcile-users",
       "titel": "Matrix User-Datenbestand abgleichen",
       "description": "Vergleicht die lokalen MongoDB-Cache-Einträge mit den tatsächlichen Benutzerkonten auf dem Matrix-Server und bereinigt Ungültigkeiten.",

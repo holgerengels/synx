@@ -97,6 +97,14 @@ Globale Einstellungen, die das Laufzeitverhalten steuern:
 | `filter` | string[] | Felder für `@`-Filterung |
 | `access` | object[] | Zugriffsregeln (`{ group: "..." }` oder `{ user: "..." }`) |
 
+Die Zugriffsregeln gelten für alle API-Routen (`backend/src/utils/access.js`):
+
+- **Domains und Diffs** gehören zu ihrer `category`. Diff und Sync sind nur für konfigurierte Paare möglich.
+- **Tasks** gehören zur Kategorie der Datei, in der sie deklariert sind. Nicht deklarierte Tasks sind nur für Benutzer mit Zugriff auf alle Kategorien ausführbar.
+- **Logs** werden auf die erlaubten Tasks gefiltert.
+
+> **Achtung**: Sind keine `categories` konfiguriert, hat jeder angemeldete Benutzer vollen Zugriff.
+
 ### Hooks
 
 | Feld | Typ | Beschreibung |

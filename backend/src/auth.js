@@ -27,12 +27,13 @@ const MOCK_USERS = [
     { username: 'admin', password: 'password', groups: ['Netzwerkteam'], displayName: 'Admin' },
 ];
 
-const devMode = settings.devMode !== false;
-const SECRET_KEY = process.env.JWT_SECRET || (settings.server && settings.server.jwtSecret) || (devMode ? 'supersecretkey_synx' : null);
-const REFRESH_SECRET_KEY = process.env.REFRESH_JWT_SECRET || (settings.server && settings.server.refreshJwtSecret) || (devMode ? 'supersecretrefreshkey_synx' : null);
+// Mock logins are public knowledge: only for explicit mock runs (npm run dev:mock), never based on devMode
+const mockMode = process.env.MOCK_DOMAINS === 'true';
+const SECRET_KEY = process.env.JWT_SECRET || settings.server?.jwtSecret;
+const REFRESH_SECRET_KEY = process.env.REFRESH_JWT_SECRET || settings.server?.refreshJwtSecret;
 
-if (!devMode && (!SECRET_KEY || !REFRESH_SECRET_KEY)) {
-    throw new Error('CRITICAL: JWT Secrets must be configured in production (devMode: false). Set process.env.JWT_SECRET or settings.server.jwtSecret.');
+if (!SECRET_KEY || !REFRESH_SECRET_KEY) {
+    throw new Error('CRITICAL: JWT Secrets must be configured. Set process.env.JWT_SECRET and REFRESH_JWT_SECRET or settings.server.jwtSecret and refreshJwtSecret.');
 }
 
 const ACCESS_TOKEN_EXPIRY = '1h';
@@ -41,8 +42,8 @@ const REFRESH_TOKEN_EXPIRY = (settings.server && settings.server.refreshTokenExp
 const login = async (username, password, isPwa = true) => {
     username = username.toLowerCase();
 
-    // 1. DevMode Check
-    if (settings.devMode !== false) {
+    // 1. Mock Login
+    if (mockMode) {
         const user = MOCK_USERS.find(u => u.username === username && u.password === password);
         if (user) {
             console.log(`[Auth] Mock login successful for ${username}`);
@@ -50,11 +51,6 @@ const login = async (username, password, isPwa = true) => {
             const result = { token, user: { username: user.username, groups: user.groups, displayName: user.displayName } };
             if (isPwa) result.refreshToken = generateRefreshToken(user.username, user.groups);
             return result;
-        }
-        
-        const ldapConfig = settings.ldap || (settings.server && settings.server.ldap);
-        if (!ldapConfig) {
-            return null;
         }
     }
 
@@ -117,6 +113,11 @@ const login = async (username, password, isPwa = true) => {
                     }
 
                     const userClient = ldap.createClient({ url: ldapConfig.url });
+                    userClient.on('error', (err) => {
+                        console.error('[Auth] LDAP User Client Error:', err.message);
+                        client.unbind();
+                        reject(new Error('LDAP Connection Error: ' + err.message));
+                    });
                     userClient.bind(userEntry.dn, password, (err) => {
                         if (err) {
                             console.log(`[Auth] Failed to bind with user's DN (${userEntry.dn}): ${err.message}`);

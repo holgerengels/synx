@@ -3,7 +3,8 @@
         {
             "name": "dummy-random-modifications",
             "titel": "Zufällige Änderungen",
-            "class": "DummyRandomModificationsTask"
+            "class": "DummyRandomModificationsTask",
+            "category": "students"
         }
     ],
     "domains": [

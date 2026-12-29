@@ -6,6 +6,10 @@ const SyncTask = require('./tasks/SyncTask');
 const config = require('./config');
 const ManagableDomain = require('./domains/ManagableDomain');
 const { login, refreshAccessToken, verifyToken } = require('./auth');
+const access = require('./utils/access');
+const { userHasAnyCategoryAccess } = access;
+
+const forbidden = (res) => res.status(403).json({ error: 'Zugriff verweigert: Keine Berechtigung für diese Ressource.' });
 
 router.get('/health', (req, res) => res.json({ status: 'ok' }));
 
@@ -17,6 +21,10 @@ router.post('/login', async (req, res) => {
     try {
         const { username, password } = req.body;
         if (!username || !password) return res.status(400).json({ error: 'Missing credentials' });
+        // ldapjs throws on non-strings inside a callback, which would kill the process
+        if (typeof username !== 'string' || typeof password !== 'string') {
+            return res.status(400).json({ error: 'Invalid credentials format' });
+        }
 
         const result = await login(username, password, true);
         if (!result) return res.status(401).json({ error: 'Invalid credentials' });
@@ -51,31 +59,13 @@ router.post('/refresh', (req, res) => {
 // Dynamic Environment APIs
 // ------------------------
 
-// Check if a user matches any of the access rules for a category
-function userHasAccess(user, accessRules) {
-    if (!accessRules || !Array.isArray(accessRules) || accessRules.length === 0) return true;
-    if (!user) return false;
-    const userGroups = user.groups || [];
-    return accessRules.some(rule => {
-        if (rule.group) return userGroups.includes(rule.group);
-        if (rule.user) return user.username === rule.user;
-        return false;
-    });
-}
-
-function userHasAnyCategoryAccess(user) {
-    const allCategories = config.categories || [];
-    if (allCategories.length === 0) return true;
-    return allCategories.some(cat => userHasAccess(user, cat.access));
-}
-
 // Expose configuration for frontend dynamic rendering (filtered by user access)
 router.get('/config/ui', verifyToken, (req, res) => {
     const { isDevMode } = require('./utils/devMode');
     const allCategories = config.categories || [];
 
     // Filter categories by user access
-    const accessibleCategories = allCategories.filter(cat => userHasAccess(req.user, cat.access));
+    const accessibleCategories = access.accessibleCategories(req.user);
     if (allCategories.length > 0 && accessibleCategories.length === 0) {
         return res.status(403).json({ error: 'Zugriff verweigert: Ihr Account besitzt keine Berechtigungen.' });
     }
@@ -97,7 +87,7 @@ router.get('/config/ui', verifyToken, (req, res) => {
             };
         }),
         diffs: (config.diffs || []).filter(d => accessibleNames.has(d.category)),
-        tasks: config.tasks || [],
+        tasks: (config.tasks || []).filter(t => access.canAccessTask(req.user, t.name)),
         devMode: isDevMode()
     });
 });
@@ -109,6 +99,7 @@ router.get('/identities/:domainName', verifyToken, async (req, res) => {
         if (!domain) {
             return res.status(404).json({ error: `Domain ${req.params.domainName} not found or not registered` });
         }
+        if (!access.canAccessDomain(req.user, req.params.domainName)) return forbidden(res);
         if (req.query.refresh === 'true') {
             domain.invalidate();
         }
@@ -186,6 +177,7 @@ router.get('/identities/:domainName/csv', verifyToken, async (req, res) => {
         if (!domain) {
             return res.status(404).json({ error: `Domain ${req.params.domainName} not found or not registered` });
         }
+        if (!access.canAccessDomain(req.user, req.params.domainName)) return forbidden(res);
         if (req.query.refresh === 'true') {
             domain.invalidate();
         }
@@ -245,6 +237,7 @@ router.get('/identities/:domainName/csv', verifyToken, async (req, res) => {
 router.get('/investigate/:category/:id', verifyToken, async (req, res) => {
     try {
         const { category, id } = req.params;
+        if (!access.canAccessCategory(req.user, category)) return forbidden(res);
 
         // Find all domains belonging to this category
         const categoryDomains = (config.domains || []).filter(d => d.category === category);
@@ -298,6 +291,7 @@ router.get('/investigate/:category/:id', verifyToken, async (req, res) => {
 // Untis Active Clients Check
 router.get('/untis/active-clients', verifyToken, async (req, res) => {
     try {
+        if (!access.canAccessDomain(req.user, 'untis')) return forbidden(res);
         const untis = getDomain('untis');
         if (!untis || typeof untis.hasActiveClients !== 'function') {
             return res.json({ active: false, count: 0 });
@@ -313,6 +307,8 @@ router.get('/untis/active-clients', verifyToken, async (req, res) => {
 // Generic Task Execution Endpoint — delegates to centralized taskRunner for consistent logging
 router.post('/execute/:taskName', verifyToken, async (req, res) => {
     try {
+        if (!access.canAccessTask(req.user, req.params.taskName)) return forbidden(res);
+
         const { runTask } = require('./utils/taskRunner');
         const parameters = req.body || {};
         const report = await runTask(req.params.taskName, 'MANUAL', parameters);
@@ -335,6 +331,10 @@ router.post('/execute/:taskName', verifyToken, async (req, res) => {
 router.post('/diff/:source/:target', verifyToken, async (req, res) => {
     try {
         const { source, target } = req.params;
+        const diffConfig = access.findDiff(source, target);
+        if (!diffConfig) return res.status(404).json({ error: `Diff ${source} → ${target} is not configured` });
+        if (!access.canAccessCategory(req.user, diffConfig.category)) return forbidden(res);
+
         const registry = require('./tasks/index');
         const taskName = `${source}-${target}-diff`;
         const task = registry[taskName] || new DiffTask(source, target);
@@ -359,6 +359,10 @@ router.post('/diff/:source/:target', verifyToken, async (req, res) => {
 router.post('/sync/:source/:target', verifyToken, async (req, res) => {
     try {
         const { source, target } = req.params;
+        const diffConfig = access.findDiff(source, target);
+        if (!diffConfig) return res.status(404).json({ error: `Diff ${source} → ${target} is not configured` });
+        if (!access.canAccessCategory(req.user, diffConfig.category)) return forbidden(res);
+
         const registry = require('./tasks/index');
         const taskName = `${source}-${target}-sync`;
         const task = registry[taskName] || new SyncTask(source, target);
@@ -387,7 +391,7 @@ router.get('/logs/tasks', verifyToken, async (req, res) => {
         const config = require('./config');
         const configTasks = (config.tasks || []).map(t => t.name).filter(Boolean);
         const set = new Set([...loggedTasks, ...Object.keys(tasksRegistry), ...configTasks]);
-        const allTasks = Array.from(set).filter(Boolean).sort();
+        const allTasks = Array.from(set).filter(name => name && access.canAccessTask(req.user, name)).sort();
         res.json(allTasks);
     } catch (e) {
         console.error('[Route] GET /logs/tasks failed:', e.message);
@@ -405,16 +409,18 @@ router.get('/logs', verifyToken, async (req, res) => {
 
         const query = {};
 
-        if (req.query.task) {
-            query.task = req.query.task;
+        // Only accept plain strings, so that no query operators can be injected
+        for (const field of ['task', 'trigger', 'status']) {
+            if (req.query[field] && typeof req.query[field] === 'string') {
+                query[field] = req.query[field];
+            }
         }
 
-        if (req.query.trigger) {
-            query.trigger = req.query.trigger;
-        }
-
-        if (req.query.status) {
-            query.status = req.query.status;
+        // Restrict to tasks of accessible categories
+        const allowedTasks = access.accessibleTaskNames(req.user);
+        if (allowedTasks) {
+            if (!query.task) query.task = { $in: allowedTasks };
+            else if (!allowedTasks.includes(query.task)) return forbidden(res);
         }
 
         if (req.query.search && typeof req.query.search === 'string') {
