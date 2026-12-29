@@ -1,0 +1,91 @@
+name: CI & Docker Publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Wöchentlicher Rebuild für frische Basis-Image- & OS-Sicherheitspatches
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Laufende Image-Pushes auf main nicht mitten im Upload abbrechen, veraltete PR-Runs hingegen schon
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: Backend & Frontend Tests (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24.24.0
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.24.0'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Backend – npm ci & Tests
+        working-directory: backend
+        run: |
+          npm ci
+          npm test
+
+      - name: Frontend – npm ci, Tests & Build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run test:unit -- --run
+          npm run build
+
+  docker:
+    name: Build & Push GHCR Image
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ghcr.io/${{ github.repository }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/app.docker
+          pull: true
+          push: true
+          no-cache: ${{ github.event_name == 'schedule' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

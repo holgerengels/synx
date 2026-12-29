@@ -1,3 +1,7 @@
+jest.mock('../../src/config', () => ({
+    webuntis: { url: 'https://webuntis.test/WebUntis/', user: 'test', password: 'test' }
+}));
+
 const WebUntisGuardianSyncTask = require('../../src/students/tasks/WebUntisGuardianSyncTask');
 const devModeUtils = require('../../src/utils/devMode');
 const { getDomain } = require('../../src/domains/registry');

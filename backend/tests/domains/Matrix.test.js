@@ -1,3 +1,7 @@
+jest.mock('../../src/config', () => ({
+    matrix: { homeserverUrl: 'https://matrix.test', sharedSecret: 'test', adminUsername: 'admin', adminPassword: 'test' }
+}));
+
 const Matrix = require('../../src/students/domains/Matrix');
 const MatrixTeacher = require('../../src/teachers/domains/MatrixTeacher');
 const { registerDomain, clearRegistry } = require('../../src/domains/registry');
@@ -85,7 +89,7 @@ describe('Matrix Domains (Students & Teachers)', () => {
         // 3. Register request succeeds
         mockFetch.mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ user_id: '@synx.admin:matrix.valckenburgschule.de' })
+            json: async () => ({ user_id: '@synx.admin:matrix.test' })
         });
         // 4. Second login succeeds
         mockFetch.mockResolvedValueOnce({
@@ -121,10 +125,10 @@ describe('Matrix Domains (Students & Teachers)', () => {
                     ok: true,
                     json: async () => ({
                         users: [
-                            { name: '@jane.smith:matrix.valckenburgschule.de', displayname: 'Jane Smith' },
-                            { name: '@mustermann.max:matrix.valckenburgschule.de', displayname: 'Max Mustermann' },
-                            { name: '@otheruser:matrix.valckenburgschule.de', displayname: 'Other User' },
-                            { name: '@synx.admin:matrix.valckenburgschule.de', displayname: 'Admin' }
+                            { name: '@jane.smith:matrix.test', displayname: 'Jane Smith' },
+                            { name: '@mustermann.max:matrix.test', displayname: 'Max Mustermann' },
+                            { name: '@otheruser:matrix.test', displayname: 'Other User' },
+                            { name: '@synx.admin:matrix.test', displayname: 'Admin' }
                         ],
                         next_token: null
                     })
@@ -156,7 +160,7 @@ describe('Matrix Domains (Students & Teachers)', () => {
                 return { ok: true, json: async () => ({ access_token: 'valid-token' }) };
             }
             if (url.includes('/register') && options?.method === 'POST') {
-                return { ok: true, json: async () => ({ user_id: '@jane.smith:matrix.valckenburgschule.de' }) };
+                return { ok: true, json: async () => ({ user_id: '@jane.smith:matrix.test' }) };
             }
             if (url.includes('/register') && !options?.method) {
                 return { ok: true, json: async () => ({ nonce: 'nonce-value' }) };
@@ -194,7 +198,7 @@ describe('Matrix Domains (Students & Teachers)', () => {
         expect(JSON.parse(updateCalls[1][1].body).displayname).toBe('Jane Smith-Doe');
 
         expect(deactivateCall).toBeDefined();
-        expect(deactivateCall[0]).toContain(encodeURIComponent('@jane.smith:matrix.valckenburgschule.de'));
+        expect(deactivateCall[0]).toContain(encodeURIComponent('@jane.smith:matrix.test'));
     });
 });
 

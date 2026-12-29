@@ -6,26 +6,7 @@ Synx wird als Docker-Container ausgeliefert. Das Image enthält das Backend (Nod
 
 ### Produktions-Image (Multi-Stage Build)
 
-```dockerfile
-# Stage 1: Frontend bauen
-FROM node:20 as builder
-WORKDIR /app/frontend
-COPY frontend/package*.json ./
-RUN npm install
-COPY frontend/ ./
-RUN npm run build
-
-# Stage 2: Backend + gebautes Frontend
-FROM node:20
-WORKDIR /app
-COPY backend/package*.json ./
-RUN npm install --production
-COPY backend/ ./
-COPY --from=builder /app/frontend/dist ./public
-RUN mkdir -p config
-EXPOSE 3001
-CMD ["node", "src/server.js"]
-```
+Siehe `deploy/app.docker`: Stage 1 baut das Frontend, Stage 2 enthält Backend und gebautes Frontend. Der Container läuft als Benutzer `node` (UID 1000). Die unter `/config` gemounteten Dateien und SSH-Schlüssel müssen für diese UID lesbar sein.
 
 ### Produktions-Deployment (`deploy/docker-compose.yml`)
 
@@ -48,12 +29,17 @@ services:
       - mongo-data:/data/db
 ```
 
-### Build & Push
+### CI (`.github/`)
 
-```bash
-cd deploy
-./build_and_push.sh
-```
+- **`ci.yml`**: Tests bei Push auf `main` und bei Pull Requests. Auf `main` wird danach das Image nach GHCR gepusht (`latest` und `sha-<commit>`), dazu wöchentlich ein Neubau für frische Basis-Images.
+- **`dependabot.yml`**: wöchentliche Updates für Backend, Frontend und Actions. Neue Versionen werden erst nach 7 Tagen übernommen, Sicherheitsupdates sofort.
+- **`dependabot-automerge.yml`**: merged grüne Minor-/Patch-Updates und pusht das neue Image. Major-Updates bleiben zur Prüfung offen.
+
+CI rollt nichts aus. Auf dem Server: `docker compose pull app && docker compose up -d app`. Zurück auf einen älteren Stand geht es über den Tag `sha-<commit>`.
+
+Die Tests laufen in CI ohne `config/settings.json`, Tests dürfen also keine lokale Config voraussetzen.
+
+Manuell (Ausnahmefall): `deploy/build_and_push.sh`
 
 ## Datenbanken
 

@@ -1,3 +1,13 @@
+jest.mock('../../src/config', () => ({
+    schulkonsole: {
+        apiURL: 'https://schulkonsole.test/api/',
+        tokenURL: 'https://schulkonsole.test/token',
+        user: 'test',
+        password: 'test',
+        initialPassword: 'test-initial'
+    }
+}));
+
 const Schulkonsole = require('../../src/students/domains/Schulkonsole');
 const SchulkonsoleTeacher = require('../../src/teachers/domains/SchulkonsoleTeacher');
 

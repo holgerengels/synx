@@ -1,18 +1,19 @@
 # Stage 1: Build Frontend
-FROM node:20 as builder
+FROM node:24.24.0 AS builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Serve Backend & Frontend
-FROM node:20
+FROM node:24.24.0
+ENV NODE_ENV=production
 WORKDIR /app
 
 # Install Backend Deps
 COPY backend/package*.json ./
-RUN npm install --production
+RUN npm ci --omit=dev
 
 # Copy Backend Code
 COPY backend/ ./
@@ -20,8 +21,9 @@ COPY backend/ ./
 # Copy Built Frontend to public
 COPY --from=builder /app/frontend/dist ./public
 
-# Copy Config Placeholder (will be mounted)
-RUN mkdir -p config
+# Config is mounted at /config; run as non-root (uid 1000)
+RUN mkdir -p /config && chown node:node /config
+USER node
 
 EXPOSE 3001
 CMD ["node", "src/server.js"]
