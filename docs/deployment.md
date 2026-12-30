@@ -33,7 +33,7 @@ services:
 
 - **`ci.yml`**: Tests bei Push auf `main` und bei Pull Requests. Auf `main` wird danach das Image nach GHCR gepusht (`latest` und `sha-<commit>`), dazu wöchentlich ein Neubau für frische Basis-Images.
 - **`dependabot.yml`**: wöchentliche Updates für Backend, Frontend und Actions. Neue Versionen werden erst nach 7 Tagen übernommen, Sicherheitsupdates sofort.
-- **`dependabot-automerge.yml`**: merged grüne Minor-/Patch-Updates und pusht das neue Image. Major-Updates bleiben zur Prüfung offen.
+- **`dependabot-automerge.yml`**: merged bei jedem Lauf alle offenen, grünen Minor-/Patch-Updates und startet danach `ci.yml`, das den neuen Stand testet und das Image pusht. Major-Updates (und Minor bei 0.x-Sicherheitsupdates) bleiben zur Prüfung offen. Liegengebliebenes holt ein manueller Start unter „Actions“ nach. Die Datei ist in tix, synx, zsl-arbeitshefte-katalog, goplantatree und kmap identisch.
 
 CI rollt nichts aus. Auf dem Server: `docker compose pull app && docker compose up -d app`. Zurück auf einen älteren Stand geht es über den Tag `sha-<commit>`.
 
