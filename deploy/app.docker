@@ -1,5 +1,5 @@
 # Stage 1: Build Frontend
-FROM node:24.24.0 AS builder
+FROM node:24 AS builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Serve Backend & Frontend
-FROM node:24.24.0
+FROM node:24
 ENV NODE_ENV=production
 WORKDIR /app
 
