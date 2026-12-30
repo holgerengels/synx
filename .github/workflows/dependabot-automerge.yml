@@ -99,7 +99,7 @@ jobs:
 
       - name: Build and push ghcr.io/${{ github.repository }}
         if: steps.merge.outputs.merged == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/app.docker
