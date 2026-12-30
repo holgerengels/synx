@@ -20,7 +20,7 @@
         "express-rate-limit": "^8.7.6",
         "jsonwebtoken": "^9.0.2",
         "ldapjs": "^3.0.7",
-        "mongoose": "^8.23.0",
+        "mongoose": "^9.13.6",
         "mysql2": "^3.20.0",
         "node-cron": "^4.2.1",
         "node-ssh": "^13.2.1",
