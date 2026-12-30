@@ -23,7 +23,7 @@
         "mongoose": "^8.23.0",
         "mysql2": "^3.20.0",
         "node-cron": "^4.2.1",
-        "node-ssh": "^13.2.1",
+        "node-ssh": "^14.0.0",
         "otpauth": "^9.5.0",
         "pg": "^8.20.0",
         "tough-cookie": "^6.0.0"
