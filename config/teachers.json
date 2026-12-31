@@ -60,6 +60,11 @@
           "name": "Moodle-Kursräume",
           "run": "matrix-moodle-courses",
           "icon": "chat-square-text"
+        },
+        {
+          "name": "Raum Kollegium",
+          "run": "matrix-teachers-room",
+          "icon": "people"
         }
       ],
       "color": "#00B060"
@@ -219,6 +224,13 @@
       "titel": "Matrix Moodle-Kursräume",
       "description": "Synchronisiert Moodle-Kurse als Matrix-Räume. Kategorien werden als verschachtelte Spaces abgebildet, Kursteilnehmer werden als Mitglieder synchronisiert.",
       "class": "MatrixMoodleCoursesTask"
+    },
+    {
+      "name": "matrix-teachers-room",
+      "titel": "Matrix Raum Kollegium",
+      "description": "Pflegt den Matrix-Raum #teachers mit den Lehrkräften aus der Schulkonsole. Nur seine Mitglieder dürfen externe Kontakte einladen.",
+      "class": "MatrixTeachersRoomTask",
+      "schedule": "12 7-18 * * *"
     }
   ]
 }

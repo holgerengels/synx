@@ -117,6 +117,7 @@ DevMode ist aktiv wenn:
 |:---|:---|:---|
 | `untis-teacher-external-ids` | `UntisTeacherExternalIdsTask` | Synchronisiert externe IDs in der Untis-Lehrertabelle |
 | `mailcow-teacher-initials` | `MailcowTeacherInitialsTask` | Schreibt Lehrer:innen-Kürzel in Mailcow `custom_attributes` |
+| `matrix-teachers-room` | `MatrixTeachersRoomTask` | Pflegt den Matrix-Raum `#teachers` mit den Lehrkräften aus der Schulkonsole. Der synx-appservice (Projekt matrix) liest daraus ab, wer Externe einladen darf |
 
 ## Fachnetz-Tasks (`backend/src/fachnetz/tasks/`)
 

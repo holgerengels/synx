@@ -22,6 +22,7 @@ const registry = {
     'fachnetz-arbeitsheft-diff': new (require('../fachnetz/tasks/FachnetzArbeitsheftDiffTask'))(),
     'fachnetz-arbeitsheft-sync': new (require('../fachnetz/tasks/FachnetzArbeitsheftSyncTask'))(),
     'matrix-moodle-courses': new (require('../students/tasks/MatrixMoodleCoursesTask'))(),
+    'matrix-teachers-room': new (require('../teachers/tasks/MatrixTeachersRoomTask'))(),
     'matrix-reconcile-users': new (require('../students/tasks/MatrixReconcileUsersTask'))(),
     'paedml-fix-password-expiration': new (require('../students/tasks/PaedmlFixPasswordExpirationTask'))(),
     'paedml-set-email': new (require('../students/tasks/PaedmlSetEmailTask'))(),
